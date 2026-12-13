@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .extract import extract_per_ad_values
+from .limits import select_case_limits
 from .loader import Dataset, Request
 from .measurement import (GateDecision, SecondaryDecision, classify_definition,
                           gate_outcomes, gate_secondary)
@@ -107,19 +108,41 @@ class PairMetrics:
 
 
 # -------------------------------------------------------------- value terms
-def value_terms(req: Request) -> tuple[dict[str, float] | float | None, float, str]:
-    """(value, incentive, source). value is a number from the CSV, a per-ad
-    dict from the question, or None when neither gives it."""
+def value_terms(req: Request, limit_contribution: dict[tuple[str, str], float] | None = None
+                ) -> tuple[dict | float | None, float, str]:
+    """(value, incentive, source), first source that gives terms wins:
+
+    1. request columns: one number (``outcome_value_usd``) for every ad;
+    2. question per-ad terms: ``{ad_id: value}``;
+    3. ad_limits contribution: ``{(scope_id, ad_id): contribution_usd}`` from
+       the selected limit row of each pair (signed reservation terms, stated
+       "before the per-order incentive", so the request incentive still applies);
+    4. None.
+    """
     incentive = req.incentive_cost_usd or 0
     if req.outcome_value_usd is not None:
         return req.outcome_value_usd, incentive, "request columns"
     per_ad = extract_per_ad_values(req.question)
     if per_ad:
         return per_ad, incentive, "question per-ad terms"
-    # TODO(phase 4): "signed reservation" net_value cases (case_59, 145, 245, ...)
-    # give per-order contribution elsewhere (reservation/limit rows), not as
-    # "$X per qualifying unit for ad_N".
+    if limit_contribution:
+        return dict(limit_contribution), incentive, "ad_limits contribution"
     return None, incentive, "no value terms"
+
+
+def limit_contributions(ds: Dataset, req: Request, scope_ids) -> dict[tuple[str, str], float]:
+    """contribution_usd of the selected ad_limits row per (scope, ad), where stated."""
+    sels, _ = select_case_limits(ds, req, scope_ids)
+    return {pair: sel.parsed["contribution_usd"] for pair, sel in sels.items()
+            if sel.selected and sel.parsed.get("contribution_usd") is not None}
+
+
+def pair_value(value, value_source: str, scope_id: str, ad_id: str):
+    """The value terms of one pair, in the form ``primary_value`` reads."""
+    if value_source == "ad_limits contribution":
+        v = value.get((scope_id, ad_id))
+        return None if v is None else {ad_id: v}
+    return value
 
 
 # -------------------------------------------------------------------- core
@@ -175,7 +198,10 @@ def compute_case_metrics(ds: Dataset, req: Request) -> list[PairMetrics]:
         d.delivery_id: d for d in gate_secondary(get_secondary(ds, ids, as_of,
                                                                metric=req.secondary_metric))}
 
-    value, incentive, value_source = value_terms(req)
+    contrib = None
+    if req.objective == "net_value" and req.outcome_value_usd is None:
+        contrib = limit_contributions(ds, req, scopes.source_ids)
+    value, incentive, value_source = value_terms(req, contrib)
     pairs: dict[tuple[str, str], list[Row]] = defaultdict(list)
     for r in deliveries.rows:
         pairs[(r["scope_id"], r["ad_id"])].append(r)
@@ -183,7 +209,8 @@ def compute_case_metrics(ds: Dataset, req: Request) -> list[PairMetrics]:
     out = []
     for (scope_id, ad_id), rows in sorted(pairs.items()):
         out.append(_pair(req, scope_id, ad_id, eligible[scope_id], rows, prim, sec, claims,
-                         value, incentive, value_source))
+                         pair_value(value, value_source, scope_id, ad_id), incentive,
+                         value_source))
     return out
 
 
@@ -246,6 +273,8 @@ def _pair(req: Request, scope_id: str, ad_id: str, is_eligible: bool, rows: list
         pval, no_value = primary_value(req.objective, spend, outcomes, ad_id, value, incentive)
         if pval is None:
             ps, reason = "unavailable", no_value
+            if value_source == "ad_limits contribution":
+                reason = "no ad_limits contribution for this (scope, ad)"
     if req.objective == "net_value" and ps in VALUED:
         reason = f"value terms: {value_source}"
     primary = Metric(req.objective, pval, PRIMARY_UNITS[req.objective], ps, reason)

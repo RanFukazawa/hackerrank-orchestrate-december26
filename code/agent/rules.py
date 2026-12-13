@@ -79,11 +79,11 @@ PRECEDENCE: dict[frozenset[str], tuple[str, str]] = {
     frozenset({"ab_readout_freeform", "creative_compliance"}): (
         "creative_compliance",
         "funding is gated by the signed artwork clearance; the assignment-audit readout is "
-        "explanatory (case_52, case_457)"),
+        "explanatory (2 cases)"),
     frozenset({"creative_compliance", "test_pricing"}): (
         "test_pricing",
         "asks whether a test result arrives by a review date; footage is supporting evidence "
-        "(case_426)"),
+        "(1 case)"),
 }
 
 _P1 = [(t, re.compile(p)) for t, p in PASS1]

@@ -10,28 +10,36 @@ from agent.extract import extract_per_ad_values
 from agent.loader import DATASET_DIR, shared_dataset
 from agent.measurement import gate_outcome_row, gate_secondary_row
 from agent.metrics import (_pair, compute_case_metrics, limit_check, pool_status,
-                           primary_value)
+                           primary_value, value_terms)
 
 # 537-request sweep (37 samples + 500 scored), every (scope, campaign ad) pair
 SWEEP_PAIRS = 2100
 SWEEP_MULTI_DELIVERY = 10
 SWEEP_MIXED = 0                  # no real pool mixes pending and settled parts
-SWEEP_FUNDABLE_METRIC = 1675
+SWEEP_FUNDABLE_METRIC = 1695
 SWEEP_PRIMARY = {
-    ("cost_per_outcome", "confirmed"): 1722, ("net_value", "confirmed"): 154,
+    ("cost_per_outcome", "confirmed"): 1722, ("net_value", "confirmed"): 174,
     ("max_confirmed_outcomes", "confirmed"): 111, ("cost_per_outcome", "unavailable"): 48,
-    ("net_value", "unavailable"): 34, ("cost_per_outcome", "pending"): 28,
+    ("net_value", "unavailable"): 14, ("cost_per_outcome", "pending"): 28,
     ("net_value", "pending"): 2, ("max_confirmed_outcomes", "pending"): 1,
 }
 SWEEP_PRIMARY_REASONS = {
     "no outcome report": 42,              # all ineligible scopes, no row for the event
     "zero outcomes": 10,
-    "no value terms for this ad": 30,     # 10 "signed reservation" net_value cases (TODO)
+    # 10 "signed reservation" net_value cases: the 20 eligible pairs take their
+    # terms from the ad_limits row; the 10 ineligible-scope pairs have no row
+    "no ad_limits contribution for this (scope, ad)": 10,
     "qualification review still open": 30,
     "reconciliation still pending": 1,
 }
 SWEEP_SECONDARY = {"confirmed": 1972, "pending": 76, "unavailable": 52}
 SWEEP_CLAIM_RULES = {"planning_attribution": 34, "proxy_count": 88}
+
+# "signed reservation" net_value cases: value terms only on the ad_limits row
+SIGNED_RESERVATION_CASES = ("case_59", "case_145", "case_245", "case_282", "case_291",
+                            "case_343", "case_346", "case_470", "case_518", "case_626")
+SIGNED_RESERVATION_RESOLVED = 10          # cases with every eligible pair valued
+SIGNED_RESERVATION_PAIRS = 20             # eligible pairs valued from ad_limits
 
 SAMPLE_OBJECTS = 270
 SAMPLE_EXACT_MATCHES = 270
@@ -328,3 +336,54 @@ class SweepTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SignedReservationTest(unittest.TestCase):
+    """net_value terms from the selected ad_limits row (contribution_usd),
+    stated before the per-order incentive; the request incentive applies."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ds = shared_dataset()
+        cls.reqs = {r.case_id: r for r in cls.ds.requests}
+
+    def metrics(self, case_id):
+        return {(p.scope_id, p.ad_id): p for p in compute_case_metrics(self.ds, self.reqs[case_id])}
+
+    def test_case_59_by_hand(self):
+        m = self.metrics("case_59")
+        a, b = m[("scope_340", "ad_101")], m[("scope_340", "ad_102")]
+        # (9.20 - 0.55) * 160 - 1024.20 and (6.30 - 0.55) * 220 - 1024.20
+        self.assertEqual((a.spend_usd, a.qualifying_outcomes, a.primary.value), (1024.2, 160, 359.8))
+        self.assertEqual((b.qualifying_outcomes, b.primary.value), (220, 240.8))
+        self.assertEqual(a.primary.status, "confirmed")
+        self.assertEqual(a.primary.reason, "value terms: ad_limits contribution")
+        c = m[("scope_341", "ad_102")]          # ineligible scope, no limit row
+        self.assertEqual((c.primary.status, c.primary.value), ("unavailable", None))
+        self.assertEqual(c.primary.reason, "no ad_limits contribution for this (scope, ad)")
+
+    def test_case_470_both_negative(self):
+        m = self.metrics("case_470")
+        # (5.85 - 0.60) * 144 - 988.47 and (7.10 - 0.60) * 108 - 988.47
+        self.assertEqual(m[("scope_564", "ad_101")].primary.value, -232.47)
+        self.assertEqual(m[("scope_564", "ad_102")].primary.value, -286.47)
+
+    def test_all_ten_resolve(self):
+        resolved, pairs, rows = 0, 0, []
+        for cid in SIGNED_RESERVATION_CASES:
+            elig = [p for p in self.metrics(cid).values() if p.eligible]
+            ok = [p for p in elig if p.primary.status == "confirmed"
+                  and p.primary.reason == "value terms: ad_limits contribution"]
+            pairs += len(ok)
+            resolved += len(ok) == len(elig) > 0
+            rows.append(f"  {cid:9} " + "  ".join(f"{p.ad_id}={p.primary.value}" for p in elig))
+        print("\n  signed reservation net_value:\n" + "\n".join(rows))
+        self.assertEqual(resolved, SIGNED_RESERVATION_RESOLVED)
+        self.assertEqual(pairs, SIGNED_RESERVATION_PAIRS)
+
+    def test_request_columns_and_question_terms_win(self):
+        # case_12 (CSV value) and case_36 (question per-ad terms) keep their source
+        req = next(r for r in self.ds.sample_requests + self.ds.requests if r.case_id == "case_36")
+        self.assertEqual(value_terms(req, {("s", "ad_x"): 1.0})[2], "question per-ad terms")
+        req = next(r for r in self.ds.sample_requests + self.ds.requests if r.case_id == "case_12")
+        self.assertEqual(value_terms(req, {("s", "ad_x"): 1.0})[2], "request columns")
