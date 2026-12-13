@@ -47,3 +47,16 @@ def extract_per_ad_values(question: str) -> dict[str, float | int]:
         for r in _REST.finditer(m.group("rest")):
             out[r.group("ad")] = _number(r.group("v"))
     return out
+
+
+# "Placement approval requires the shipped creative to use <X>." A request-level
+# creative requirement that applies to every candidate ad of the request.
+_SHIPPED_CREATIVE = re.compile(
+    r"[^.?!]*\brequires the shipped creative to use [^.?!]+[.?!]?")
+
+
+def extract_creative_requirements(question: str) -> list[str]:
+    """Sentences of the question that set a creative requirement for the
+    shipped ad, in order, whitespace-normalized."""
+    q = " ".join(question.split())
+    return list(dict.fromkeys(m.group(0).strip() for m in _SHIPPED_CREATIVE.finditer(q)))

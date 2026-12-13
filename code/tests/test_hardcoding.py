@@ -28,6 +28,15 @@ class HardcodingGuardTest(unittest.TestCase):
             src = path.read_text(encoding="utf-8")
             self.assertNotRegex(src, r"(?m)^\s*(from|import)\s+(scripts|tests)\b", str(path))
 
+    def test_new_modules_do_not_import_rules(self):
+        """Allocation, verification and output never branch on the question type
+        or read the taxonomy's pattern tables (architecture §2.6.5)."""
+        for name in ("allocator", "verifier", "creative", "creative_baseline", "builders",
+                     "writer", "pipeline"):
+            src = (AGENT_DIR / f"{name}.py").read_text(encoding="utf-8")
+            self.assertNotRegex(src, r"(?m)^\s*from\s+\.?rules\b|^\s*import\s+.*\brules\b|"
+                                     r"from\s+\.\s+import\s+.*\brules\b", name)
+
 
 if __name__ == "__main__":
     unittest.main()

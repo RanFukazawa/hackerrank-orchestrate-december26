@@ -334,10 +334,6 @@ class SweepTest(unittest.TestCase):
         self.assertEqual(dict(claims), SWEEP_CLAIM_RULES)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SignedReservationTest(unittest.TestCase):
     """net_value terms from the selected ad_limits row (contribution_usd),
     stated before the per-order incentive; the request incentive applies."""
@@ -387,3 +383,7 @@ class SignedReservationTest(unittest.TestCase):
         self.assertEqual(value_terms(req, {("s", "ad_x"): 1.0})[2], "question per-ad terms")
         req = next(r for r in self.ds.sample_requests + self.ds.requests if r.case_id == "case_12")
         self.assertEqual(value_terms(req, {("s", "ad_x"): 1.0})[2], "request columns")
+
+
+if __name__ == "__main__":
+    unittest.main()

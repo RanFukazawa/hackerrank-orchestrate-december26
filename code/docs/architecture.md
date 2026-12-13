@@ -1,12 +1,12 @@
 # Campaign agent: architecture design
 
-Status: draft v6. Phases 1–3 are built (see the implementation notes at the end). Lives at `code/docs/architecture.md` so it ships in `code.zip`; repository paths below are relative to the repo root. v1 was written without repository access. v2 checked it against the SQLite schemas, `sample_output.csv` and `output_json.md`. v3 sets the fill, metric and builder rules from the 37 worked samples. v4 adds a question-type taxonomy built from the 500 scored requests, a creative check, and the model configuration. v5 settles the pre-implementation open questions from the data. v6 makes the model the interpreter and planner, and keeps deterministic code as the calculator and verifier. See [v5 → v6](#revision-log-v5--v6), [v4 → v5](#revision-log-v4--v5), [v3 → v4](#revision-log-v3--v4), [v2 → v3](#revision-log-v2--v3) and [v1 → v2](#revision-log-v1--v2).
+Status: draft v6. Phases 1–4 are built (see the implementation notes at the end). Lives at `code/docs/architecture.md` so it ships in `code.zip`; repository paths below are relative to the repo root. v1 was written without repository access. v2 checked it against the SQLite schemas, `sample_output.csv` and `output_json.md`. v3 sets the fill, metric and builder rules from the 37 worked samples. v4 adds a question-type taxonomy built from the 500 scored requests, a creative check, and the model configuration. v5 settles the pre-implementation open questions from the data. v6 makes the model the interpreter and planner, and keeps deterministic code as the calculator and verifier. See [v5 → v6](#revision-log-v5--v6), [v4 → v5](#revision-log-v4--v5), [v3 → v4](#revision-log-v3--v4), [v2 → v3](#revision-log-v2--v3) and [v1 → v2](#revision-log-v1--v2).
 
 Design principle (v6): **the model interprets and plans; deterministic code computes and verifies.**
 
 - An LLM reads every free-text field: the question, `ad_limits.reason`, `measurement_definition` and the A/B audit text.
 - A VLM checks the actual media files against creative requirements.
-- For each case, an LLM planner decides which evidence, rules and comparisons matter, calling the core's functions as tools.
+- For each case, an LLM planner decides which evidence, rules and comparisons matter. By default it is one-shot: it gets a pre-loaded case overview, returns one plan, and gets one revision call only if the verifier corrected something. Multi-turn function calling over the core (`--planner tools`) is kept for the 37-sample demo and the evaluation.
 - An LLM writes the text and judges the reasoning.
 
 **The model never sets a number.** Every number the model reads from text must appear verbatim in that text, and this is checked. Every amount it proposes is recomputed by the deterministic verifier. Every number in `output.csv` comes from the core's facts packet.
@@ -384,9 +384,12 @@ The inputs are free-text fields that don't depend on `as_of`, so each distinct t
 
 One case per prompt (R19), built only from that case's `as_of`-filtered data.
 
-**First prompt** (pre-loaded, to save turns): the request row, the brief summary, the RequestSpec, a compact case overview from the core (eligible and ineligible pairs with metrics, statuses, caps and limit readings), and the creative verdicts.
+**Two modes** (`--planner oneshot|tools`, default `oneshot`):
 
-**Tools** (Gemini function declarations; each one wraps an existing core function and returns rows with source IDs):
+- **`oneshot` (default, scored run).** One plan call per case. The prompt is pre-loaded with everything the tools would return: the request row, the brief summary, the RequestSpec, a compact case overview from the core (eligible and ineligible pairs with metrics, statuses, caps, limit readings and qualification reasons), the creative verdicts, the calculator outputs the RequestSpec asks for, and the **reference fill**. The model returns the plan JSON directly. The verifier runs; **only if it corrected, rejected or overrode something** does the model get **one revision call** with the corrections. Then the verifier's result is final. Calls per case: 1, or 2 when corrected.
+- **`tools` (37-sample demo and evaluation).** The same first prompt, plus the function declarations below. The model may call tools over several turns (≤ 4) and submits through `submit_plan`. It shows the model choosing evidence, and the evaluator compares it with `oneshot` on the samples (plan agreement, corrections, calls). It is not used for the scored run unless the quota allows.
+
+**Tools** (`--planner tools` only; Gemini function declarations; each one wraps an existing core function and returns rows with source IDs):
 
 | Tool | Wraps |
 |---|---|
@@ -408,7 +411,7 @@ One case per prompt (R19), built only from that case's `as_of`-filtered data.
    - Reject: an ineligible scope, a non-campaign or peer ad, a primary not `confirmed`, `meets_limit` not true, net ≤ 0 (`net_value`), a non-fundable limit row, a creative requirement without a `present: yes` verdict, or an unknown ID.
    - Correct: clamp the amount to min(ad cap, scope room, budget left); floor to whole dollars; recompute `unallocated_budget_usd` (never taken from the plan); recompute test cost, `available_for_test_usd`, `fits_budget` and `fits_deadline` with the calculators.
 2. **Reference fill.** The verifier always computes the v5 reference fill (rank by objective, R32 tie order, greedy). If the corrected plan differs, each difference must cite a `rule_ref` to a validated `extra_rule` whose kind the verifier can check: `min_outcomes`, `block_quote` (whole blocks), `hold_for_test`, `leave_open_if`, `reference_delivery`. If the check passes, the deviation is accepted. Otherwise the reference allocation is used and the part is marked `overridden`.
-3. **One revision round.** `submit_plan` returns the corrections to the planner, which may resubmit once. After that, the verifier's corrected plan is final.
+3. **One revision round.** The corrections go back to the planner (the revision call in `oneshot`, the `submit_plan` result in `tools`), which may resubmit once, and only when there was a correction. After that, the verifier's corrected plan is final.
 4. **Trace:** every correction is recorded as `{part, kind: corrected / rejected / overridden / accepted_deviation, before, after, rule}`. The evaluator reports plan-vs-reference agreement and correction counts per type.
 
 The verified plan, not the model output, feeds the facts packet and the builders. With the model off, the reference fill is the plan.
@@ -434,7 +437,7 @@ The verified plan, not the model output, feeds the facts packet and the builders
 
 ```mermaid
 flowchart TD
-    S["python3 code/main.py<br/>--llm off|interpret|full, --interpret llm|regex,<br/>--resume, --cases, --input"] --> L1["Load data once"]
+    S["python3 code/main.py<br/>--llm off|interpret|full, --interpret llm|regex,<br/>--planner oneshot|tools, --resume, --cases, --input"] --> L1["Load data once"]
     L1 --> P1["Stage 1: interpretation layer<br/>distinct texts, batched → reading table<br/>(regex baseline computed alongside)"]
     P1 --> P2["Stage 2: VLM creative check<br/>one call per media file, all its requirements"]
     P2 --> L2{"Next case"}
@@ -443,7 +446,7 @@ flowchart TD
     L3 -- no --> L4["Core: metrics, limits, calculators,<br/>case overview, reference fill"]
     L4 --> L5{"LLM full?"}
     L5 -- no --> L9["Reference fill = plan<br/>+ templates"]
-    L5 -- yes --> L6["Stage 3: planner loop<br/>tool calls → submit_plan → verifier<br/>(≤ 4 model turns)"]
+    L5 -- yes --> L6["Stage 3: planner<br/>oneshot: plan → verifier → 1 revision if corrected<br/>tools: tool calls → submit_plan (≤ 4 turns)"]
     L6 -- "quota exhausted" --> L9
     L6 --> L7["Stage 4: writer<br/>(or the planner's final turn)"]
     L7 --> L10["Validator: numbers in facts?<br/>per-field template fallback"]
@@ -461,7 +464,7 @@ Quota-saving choices:
 1. **Static work once.** Stages 1–2 cover distinct texts and files, not cases: 329 questions instead of 500, 263 reasons instead of 792, one VLM call per media file instead of per case.
 2. **Batching only where nothing leaks** (R43). Stage 1 batches 10–20 texts per call, stage 2 groups all requirements per file, and the judge batches finished cases. The planner and writer stay one case per call (R19).
 3. **Response cache on disk**, keyed by hash(model, prompt version, schema version, input), temperature 0. Each entry stores the token usage of the original call.
-4. **Pre-loaded planner context.** The first planner prompt already holds the case overview, so most cases need 2–3 turns, not one per tool. Parallel function calls go in one turn. Hard cap of 4 model turns per case; after that, the verifier's corrected plan is final.
+4. **One-shot planner.** The planner prompt is pre-loaded with the case overview, calculator outputs and reference fill, so the default planner makes one call per case, plus one revision call only when the verifier corrected the plan. Multi-turn tool calling (`--planner tools`, ≤ 4 turns, parallel calls in one turn) runs only on the 37 samples and in the evaluation.
 5. **Compact facts packet.** The model gets calculated facts and source IDs, never raw table dumps.
 6. **Resumable during development.** `--resume` skips cases that already have a trace, and `--cases` runs a subset (the 37 samples first). The cache fills over several days.
 7. **One final run.** The submitted `output.csv` comes from a single invocation (cache replays plus any fresh calls). `usage_report.md` reports, per stage and per model, fresh calls, cached replays (with their stored token counts) and fallbacks.
@@ -472,7 +475,7 @@ Quota-saving choices:
 |---|---|---|
 | Model ID | `gemini-3.8-flash` (pinned in `config.py`) | Stable (not preview), Flash-class, accepts text, image, video and PDF, available on the free tier |
 | Avoid | `*-latest` aliases, `*-preview`, Pro/Gemini 4 models | Aliases change under you; preview models have tighter limits; Pro and Gemini 4 aren't on the free tier or burn quota fast |
-| Thinking level | low for interpretation, VLM and writer; medium for the planner (tool use over several turns) | Thinking tokens count as output and use quota |
+| Thinking level | low for interpretation, VLM and writer; medium for the planner | Thinking tokens count as output and use quota |
 | Temperature | 0 | Reproducible cache keys and outputs |
 | Media | images inline; videos uploaded once (Files API) and referenced by URI; low media resolution unless a verdict comes back `unclear`, then one retry at default resolution | Video tokens scale with duration and resolution |
 | Comparison model (v6) | a second Flash-class model (e.g. a Flash-Lite variant on the free tier), used only for the stage 1–2 comparison and, if possible, the judge | The challenge encourages model comparison. The static passes are cheap enough to run twice. A judge on a different model reduces self-preference |
@@ -496,7 +499,8 @@ case_id, run_id, as_of, mode (off | interpret | full)
 interpretation: per field {llm, regex, used, agree, fallback_reason} for the question,
                 the case's selected limit rows, gated definitions and audit texts (by text hash)
 creative:     [{ad_id, media, requirement, present, evidence, timestamp, cache_hit}]
-planner:      turns [{n, tool_calls [{tool, args, row_ids_returned}], tokens}], plan (raw JSON)
+planner:      mode (oneshot | tools), turns [{n, tool_calls [{tool, args, row_ids_returned}], tokens}],
+              plan (raw JSON), revision (raw JSON or null)
 verifier:     reference_fill, corrections [{part, kind, before, after, rule}], final plan
 tool_calls:   [{tool, args, row_ids_returned, filtered_out: {after_as_of, ineligible, peer}}]
 facts:        per ad × scope metrics with status, pooled delivery IDs, mixed-pool flag
@@ -590,10 +594,13 @@ code/
 │   │   ├── llm.py           # batched static passes, cached by text hash
 │   │   └── baseline.py      # adapters: rules / extract / parse_reason / gate map / audit → same schemas
 │   ├── vision.py            # v6: VLM creative check per (media file, requirement) (§2.6.2)
-│   ├── allocator.py         # rank by objective, R32 tie order, greedy whole-dollar fill (reference fill + fill tool)
+│   ├── creative.py          # Requirement, CreativeVerdict, CreativeVerdictProvider interface (phase 4)
+│   ├── creative_baseline.py # catalog-only verdicts for --llm off: CTA, media kind/count, quoted phrases (phase 4)
+│   ├── allocator.py         # qualify (reason codes), rank by objective, R32 tie order, greedy whole-dollar fill (reference fill + fill tool)
+│   ├── pipeline.py          # one case end to end: allocator → plan → verifier → builders + trace (phase 4)
 │   ├── verifier.py          # v6: recompute, hard rules, correct / reject, deviation checks (§2.6.3)
 │   ├── tools.py             # v6: function declarations → core functions, row IDs returned
-│   ├── planner.py           # v6: per-case planner loop (≤ 4 turns), submit_plan → verifier
+│   ├── planner.py           # v6: per-case planner: oneshot (1 call + 1 revision if corrected) or tools (≤ 4 turns)
 │   ├── comparisons.py       # A/B arm results, attribution, test cost + timing
 │   ├── calculators.py       # pp cushion, +1 stress, outcomes/$100, net/$, min-outcome, test shortfall
 │   ├── facts.py             # facts packet assembly (the only number source for text)
@@ -631,6 +638,9 @@ code/
     ├── test_taxonomy.py     # all 500 scored cases classified; expected type counts (baseline)
     ├── test_hardcoding.py   # no case_\d+ anywhere under agent/; agent never imports scripts/tests (v6)
     ├── test_verifier.py     # hard rules, corrections, deviation checks on synthetic plans (v6)
+    ├── test_allocator.py    # reason codes, ranking + tie order, fill tool, creative baseline, worked fills, sweep (phase 4)
+    ├── test_output_contract.py  # header, 500 case IDs, JSON cells, whole dollars, budget sum, eligibility (phase 4)
+    ├── synthetic.py         # synthetic requests / pairs / cases for allocator and verifier tests
     └── test_interpret.py    # schema + span validation, baseline adapters, cache keys; no network (v6)
 ```
 
@@ -643,7 +653,7 @@ code/
 1. **Schemas, loader, taxonomy.** *(done)* `loader.py`, `retrieval.py` and `limits.py`, plus the two-pass classifier (now the baseline).
 2. **Measurement gate and limits.** *(done)* Gate phrase map, audit flags, reason parser (now the baseline).
 3. **Metric engine.** *(done, including the R44 follow-up)* 270/270 sample metric objects; signed-reservation terms 10/10.
-4. **Allocator + verifier (deterministic, no key).**
+4. **Allocator + verifier (deterministic, no key).** *(done; see the phase 4 notes)*
    - `allocator.py`: reproduce case_01 ($55 / $110 / $15), case_02 ($77 / $77 / $17), case_16 ($30 + $45 in `scope_93`, $89, $36 left) and case_26 ($25 + $50 in `scope_70`, $87, $0 left).
    - Minimal builders for `allocations_json`, `decision_metrics_json` and `unallocated_budget_usd`, so the 37-sample regression runs on the reference fill (target 37/37).
    - `verifier.py` with `verify(plan)` and the hard rules, tested on synthetic plans (ineligible pair, over-cap amount, net ≤ 0, missing verdict, unjustified deviation).
@@ -655,7 +665,7 @@ code/
    - Acceptance gate §2.6.1 (samples still pass, ≥ 98% validate, conflicts reviewed). Read the free-tier RPM/RPD first.
 6. **Planner/verifier loop.**
    - Calculators and the comparison engine as tools, `tools.py`, `planner.py`, the facts packet.
-   - Run on the 37 samples first (verifier corrections and plan-vs-reference agreement reported), then the scored cases with `--resume`.
+   - Run on the 37 samples first in both modes (`oneshot` and `tools`: verifier corrections, plan-vs-reference agreement and calls per case reported), then the scored cases in `oneshot` with `--resume`.
 7. **Writer + evaluator.** Templates (fallback), the writer, the validator and full builders; then the evaluator with deterministic checks, judge and comparison report, and the off vs full mode table.
 8. **Final full run.** One invocation of `--llm full` (cache replays plus fresh calls), then `evaluation.md`, `comparison.md`, `usage_report.md`, README and packaging.
 
@@ -672,16 +682,17 @@ Estimated for one complete pass over the 500 scored cases. Batch sizes are plann
 | 2 VLM creative check | 1 file / call, all its requirements | 52 files (30 images, 21 videos, 1 with no media → copy only), 111 (file, requirement) pairs | ~52 (+ ≤ 10 `unclear` retries) |
 | **Static subtotal** | | | **~135** |
 | Model comparison (stages 1–2 on model B) | same | same | ~135 |
-| 3 Planner | 2–4 turns / case | 500 | ~1,500 (avg 3) |
+| 3 Planner (`oneshot`, default) | 1 call / case + 1 revision when the verifier corrected (assumed 0–30%) | 500 | **~500–650** |
+| 3 Planner (`tools`, samples and evaluation only) | 2–4 turns / case | 37 | ~110 |
 | 4 Writer | 1 / case (0 if merged into the planner's last turn) | 500 | 0–500 |
 | 5 Judge | 5 cases / call | 500 | ~100 |
-| One validation retry (5% of calls, assumed) | | | ~100 |
-| **Full run, uncached** | | | **~2,000–2,500** |
+| One validation retry (5% of calls, assumed) | | | ~50–75 |
+| **Full run, uncached** | | | **~900–1,600** (writer merged, no model B: ~850) |
 
-- **Development order to save quota:** stages 1–2 once (about 135 calls, most of it in one day if the RPD allows), then stages 3–4 on the 37 samples (about 150–200 calls), then scored cases in `--resume` batches sized to the daily quota.
+- **Development order to save quota:** stages 1–2 once (about 135 calls, most of it in one day if the RPD allows), then stages 3–4 on the 37 samples in both planner modes (about 150–200 calls), then scored cases in `oneshot` with `--resume` batches sized to the daily quota.
 - **Final run:** one invocation. Mostly cache replays, with fresh calls only for items whose prompt or input changed. `usage_report.md` reports both (R10).
-- **Tokens:** static batches are small (a few thousand tokens each). Videos dominate the VLM tokens (low resolution first). Planner prompts carry the compact overview (target ≤ 6k input tokens per turn).
-- **If the RPD is too low** for 3 planner turns per case: merge the writer into the planner's last turn (−500 calls), cut the planner's turn cap to 3, and run the judge on a stratified sample (every type, all `warn` cases). Each reduction is noted in `usage_report.md`.
+- **Tokens:** static batches are small (a few thousand tokens each). Videos dominate the VLM tokens (low resolution first). The one-shot planner prompt carries the compact overview, calculator outputs and reference fill (target ≤ 8k input tokens).
+- **If the RPD is still too low**: merge the writer into the planner call (−500 calls), skip the model-B comparison, and run the judge on a stratified sample (every type, all `warn` cases). Each reduction is noted in `usage_report.md`.
 
 ## Implementation notes (phase 1)
 
@@ -720,6 +731,15 @@ Where the code differs from, or adds to, v5. **Test command (the only one):** `c
 - **Hardcoding guard (R41).** The 4 case-ID mentions in agent/ (two `extract.py` comments, two `rules.PRECEDENCE` notes) were rewritten without IDs; the cases stay listed in `tests/test_taxonomy.py`. `tests/test_hardcoding.py` added. 124 tests.
 - **Sample regression.** All 270 sample `decision_metrics` objects match exactly (spend, outcomes, both values ±0.01, both statuses, `meets_limit`, names, units, operator, limit); 0 mismatches. The samples list exactly the eligible pairs; the 256 ineligible pairs we also compute stay in the trace. Sweep of 537 requests: 2,100 pairs, 10 multi-delivery, 0 mixed, no exceptions; pinned in `tests/test_metrics.py`.
 
+## Implementation notes (phase 4)
+
+- **Allocator, `agent/allocator.py`.** `allocate_case(ds, req, provider)` qualifies every (scope, campaign ad) pair from `metrics`; each failure adds a reason code (`ineligible_scope`, `not_campaign_ad`, `primary_not_confirmed`, `secondary_fails_limit`, `secondary_unknown`, `limit_blocked`, `net_not_positive`, `creative_no`, `creative_unclear`). Ranking: CPO ascending, net per dollar descending, outcomes per $100 descending; ties by verdict (`yes` before no requirement), then qualifying count, then ad number, then scope; `tie_broken_by` records the key. `CaseAllocation.fill(order, exclusions, holds, fixed)` is the planner's fill tool: any order, pairs to exclude, dollars held from the budget or a scope, and whole blocks (`fixed`, booked exactly or not at all). Each step records the binding limit (`ad_cap`, `scope_room`, `budget_left`). Scope caps come from `case_scopes.max_spend_usd` (missing = unlimited). No sample or scored case has a numeric tie among qualifying pairs, so `tie_broken_by` is exercised only by synthetic tests.
+- **Creative verdicts, `agent/creative.py` + `agent/creative_baseline.py`.** Requirements per eligible pair: the selected limit row's `creative_requirement` and the request's "requires the shipped creative to use X" sentence (`extract.extract_creative_requirements`, 20 scored questions). The baseline provider ports only the generic parts of `scripts/twin_ties.py`: CTA (any CTA string in the ad catalog, unless negated), media kind and count from `media_path` (none / one image / gallery / video; extensions and count only, never file names), and quoted phrases vs `ad_copy`. `yes` needs every clause settled by a check (or a permission such as "may carry"); a failed check is `no`; anything else is `unclear`, with each pending clause tagged `visual` or `text`. Wording-specific checks (e.g. "caption asks how … route") are not ported. Scored sweep (eligible pairs): 977 without a requirement, 121 `unclear`, 9 `no`, 0 `yes`: every requirement has at least one visual or wording clause. B-case policy holds: the eliminated twin is `no`, the survivor `unclear` ("visual check pending"), and neither is funded.
+- **Verifier, `agent/verifier.py`.** `verify(plan, ctx)` rejects unknown, duplicate and non-qualifying pairs (with the allocator's reason codes), floors and clamps amounts in plan order, always recomputes `unallocated_budget_usd`, computes the reference fill and a *justified fill* (the same fill with the cited, checkable rules applied: `min_outcomes`, `hold_for_test`, `block_quote`). If the corrected plan equals the justified fill, the rule-driven differences are `accepted_deviation`; otherwise the justified fill is used and each differing part is `overridden`. Uncheckable or unvalidated rule refs are listed in `rules_refused`. With `--llm off` the plan is the reference fill and the verifier makes 0 corrections on all 537 requests.
+- **Output, `builders.py` / `writer.py` / `pipeline.py` / `main.py`.** `python3 code/main.py --llm off` writes the root `output.csv` (500 rows), `code/runs/sample_output.csv` (37) and one trace per case (`code/traces/`, `code/runs/traces/`) in about 1.5 s. `--cases` writes `code/runs/subset_*.csv` so a partial run never overwrites the submission. `decision_metrics_json` lists every eligible pair (funded, then other qualifying, then the rest); `evidence_refs_json` cites the case, eligible scopes, outcome and secondary reports, deliveries and selected limit rows of every eligible pair, and the ineligible scopes where the campaign ran; `creative_recommendations_json` and `comparisons_json` are `[]` until phases 6–7; the rationale is a template from facts. Traces carry `degraded: true` for `--llm off`.
+- **Sample regression, `evaluation/regression.py` + `tests/test_samples.py`.** **37/37** on allocations (set) and `unallocated_budget_usd`, and 37/37 on decision_metrics statuses, `meets_limit` and values. No sample needed a question-text rule, so none was added. The scored set does have rules the reference fill ignores; they are left to the interpretation layer (phase 5) and cited through the verifier's checkable kinds: minimum outcomes (40 `commit_today` questions, e.g. "Require at least 9 confirmed outcomes before funding an unproven option"), whole blocks (12 `block_quote`), conditional "only if" rules (35, mostly `revise_creative`), per-arm test minimums (14 `test_pricing`).
+- **`--llm off` scored output:** 434 of 500 cases fund something; 66 fund nothing. In 64 of the 66 the creative gate blocks every eligible pair (43 `creative_compliance`, 20 `placement_review`, 1 `test_pricing`). The VLM provider (phase 5) should recover most of these. The other 2 are correct as they stand: case_429 (both ads fail the secondary limit) and case_470 (net ≤ 0 for both ads, R44).
+
 ## Open questions
 
 Resolved by the data:
@@ -745,4 +765,4 @@ Still open:
 - Free-tier RPM/RPD for `gemini-3.8-flash` (and the comparison model) on this project. **Now blocks phase 5** (v6, R42); it sets the batch sizes and the number of days for stage 3.
 - Comparison/judge model: which second Flash-class model is on the free tier for this key (list models in phase 5).
 - Video token cost at low media resolution for the 21 creative-check videos (measure on one file in phase 5 before the full stage 2).
-- Planner turn count in practice (budget assumes 3); measure on the 37 samples in phase 6 before the scored run.
+- One-shot revision rate in practice (budget assumes 0–30%); measure on the 37 samples in phase 6 before the scored run.

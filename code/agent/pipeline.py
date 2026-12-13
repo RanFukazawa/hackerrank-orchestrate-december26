@@ -1,0 +1,62 @@
+"""One case end to end (``--llm off``): metrics -> allocator -> plan -> verifier
+-> builders, plus the trace (architecture §3). Used by ``main.py`` and tests.
+
+With the model off, the plan is the reference fill (``verifier.reference_plan``)
+and the extra rules are empty, so the verifier only re-checks it. Phase 6
+swaps in the planner's plan and the interpretation layer's extra rules.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from .allocator import CaseAllocation, allocate_case
+from .builders import build_row
+from .creative import CreativeVerdictProvider
+from .loader import Dataset, Request
+from .verifier import VerifiedPlan, reference_plan, verify
+
+MODE_OFF = "off"
+
+
+@dataclass
+class CaseOutput:
+    row: dict[str, Any]
+    trace: dict[str, Any]
+    allocation: CaseAllocation
+    verified: VerifiedPlan
+
+
+def run_case(ds: Dataset, req: Request, provider: CreativeVerdictProvider,
+             run_id: str = "", mode: str = MODE_OFF) -> CaseOutput:
+    ctx = allocate_case(ds, req, provider)
+    plan = reference_plan(ctx)
+    vp = verify(plan, ctx)
+    row = build_row(ds, ctx, vp)
+    trace = {
+        "case_id": req.case_id, "run_id": run_id, "as_of": req.as_of, "mode": mode,
+        "degraded": mode == MODE_OFF,
+        "degraded_note": ("--llm off: catalog-only creative check, so pairs with an "
+                          "unverified creative requirement stay unfunded; no interpretation "
+                          "of extra rules; template text") if mode == MODE_OFF else None,
+        "request": {k: v for k, v in req.raw.items()},
+        "creative": [v.as_json() | {"scope_id": d.scope_id}
+                     for d in ctx.decisions for v in d.verdicts],
+        "creative_provider": ctx.provider,
+        "planner": {"mode": None, "plan": plan, "revision": None},
+        "verifier": vp.trace(),
+        "facts": [{**d.metrics.as_json(), "eligible": d.metrics.eligible,
+                   "delivery_ids": d.metrics.delivery_ids, "report_ids": d.metrics.report_ids,
+                   "numerator": d.metrics.secondary.numerator,
+                   "denominator": d.metrics.secondary.denominator,
+                   "primary_reason": d.metrics.primary.reason,
+                   "secondary_reason": d.metrics.secondary.reason,
+                   "parts": d.metrics.parts, "claims": d.metrics.claims}
+                  for d in ctx.decisions],
+        "decision": {"objective": req.objective, "pairs": [d.summary() for d in ctx.decisions],
+                     "rank_order": [list(d.pair) for d in ctx.order],
+                     "extra_rules": ctx.extra_rules},
+        "llm_calls": [],
+        "output_row": row,
+    }
+    return CaseOutput(row, trace, ctx, vp)
