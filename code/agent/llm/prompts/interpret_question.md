@@ -1,4 +1,4 @@
-PROMPT_VERSION: interpret_question/2
+PROMPT_VERSION: interpret_question/3
 You read marketing budget requests. Each item is one request question. Return a RequestSpec for each.
 
 Fields:
@@ -10,16 +10,18 @@ Fields:
   - hold_for_test: a dollar amount kept back from rollout for a test, stated as one total; args.amount_usd.
   - block_quote: the text requires booking a whole, indivisible block or quote (no partial blocks). This rule only flags the requirement: do not copy a block price into args (the price comes from the booking records). Set args.ad_id / args.scope_id only if the text names them.
   - per_ad_value: a value per qualifying unit for an ad; args.value_usd and args.ad_id.
-  - test_price: the price of a test stated per arm. args.per_arm_usd = the media price per arm; args.arms = the number of arms only if the text states it (else null); args.fees_usd = a one-time setup or test fee if stated (else null). Give each number's verbatim span in args.per_arm_usd_span, args.arms_span, args.fees_usd_span.
+  - test_price: the price of a proposed test stated per arm (a cost to compare with the budget left after rollout; it is not taken from the budget). args.per_arm_usd = the media price per arm; args.arms = the number of arms only if the text states it (else null); args.fees_usd = a one-time setup or test fee if stated (else null). Give each number's verbatim span in args.per_arm_usd_span, args.arms_span, args.fees_usd_span.
   - result_date: the date a result must be ready by; args.date exactly as written.
   - reference_delivery: a named delivery to use as a reference or benchmark; args.delivery_id.
-  - leave_open_if: something is funded or recommended "only if" / "unless" a condition holds on the evidence. Write the condition as one comparison on one pair fact:
-    - args.field, one of: qualifying_outcomes (the confirmed count), primary.status, primary.value, secondary.status, secondary.value, spend_usd;
+  - leave_open_if: what may be funded depends on a condition on the evidence ("only if", "unless", "not if", "leave the budget open if"). Write the condition exactly as the text states it, as one comparison on one fact; never negate it:
+    - args.field, one of: qualifying_outcomes (the confirmed count), primary.status, primary.value (for a net-value objective, the net value), secondary.status, secondary.value, spend_usd;
     - args.op, one of: ==, !=, <, <=, >, >= (status fields take only == or !=);
-    - args.value, written as text: a number for count, value and spend fields (e.g. "0" for a condition about having no confirmed outcomes), or a status for status fields (confirmed, pending, partial_window, unavailable);
-    - args.effect: exclude_pair when pairs that meet the condition must not be funded; hold_all when the whole budget must stay unallocated if any pair meets it;
-    - args.span: the verbatim clause the value comes from (the value must be readable from it); args.ad_id only if the condition names one ad.
-    If the condition cannot be written this way, use kind other instead.
+    - args.value, written as text: a number for count, value and spend fields ("0" for "no" or "zero", and for "positive" or "negative" with > or <), or a status for status fields (confirmed, pending, partial_window, unavailable);
+    - args.effect: require when funding is allowed only if the condition holds ("fund only if X", "leave the budget open if none meets X"); exclude_pair when funding is ruled out if the condition holds ("unless X", "not if X"); hold_all when the whole budget must stay unallocated if the condition holds;
+    - args.subject_ad_id: the ad whose facts the condition is about, only if the text names a different ad from the one being funded, or one ad for the whole request; else null (each pair is checked on its own facts);
+    - args.target: the ad the effect applies to, or "all" for every ad; null means the same pairs as the subject;
+    - args.span: the verbatim clause the value comes from (the value must be readable from it).
+    Use leave_open_if only for conditions on funding. A condition on what to recommend, test, compare or say, an outcome definition ("count an order if ..."), and "even if" wording are not leave_open_if: use other for the first and no rule for the others. If a funding condition cannot be written this way, use kind other.
   - creative_requirement: the shipped creative must show or say something; args.element is the verbatim requirement.
   - other: any other funding condition; args.condition verbatim.
   span is the verbatim clause the rule comes from. Leave unused args null.

@@ -28,26 +28,38 @@ kind                args                                         effect
                                                                  states one
                                                                  (``block_quote_usd``),
                                                                  or nothing
-``leave_open_if``   ``{"field", "op", "value", "effect",         evaluate the condition
-                    "ad_id"?}``                                  on each qualifying pair's
-                                                                 facts; ``exclude_pair``
-                                                                 drops the pairs where it
-                                                                 holds, ``hold_all`` holds
-                                                                 the whole budget if it
-                                                                 holds on any pair
-``test_price``      ``{"per_arm_usd", "arms"?, "fees_usd"?}``    hold per_arm x arms +
+``leave_open_if``   ``{"field", "op", "value", "effect",         evaluate the condition on
+                    "subject_ad_id"?, "target"?,                 the subject's facts and
+                    "scope_id"?}``                               apply the effect to the
+                                                                 target (see below)
+``test_price``      ``{"per_arm_usd", "arms"?, "fees_usd"?}``    no change to the fill:
+                                                                 cost = per_arm x arms +
                                                                  fees, cross-checked
                                                                  against the selected
-                                                                 limit rows' test terms
+                                                                 limit rows' test terms,
+                                                                 compared with budget -
+                                                                 rollout (``test_inputs``)
 ==================  ===========================================  ==========================
 
 ``leave_open_if`` fields come from :data:`FACT_FIELDS`, operators from
-:data:`CONDITION_OPS`, effects from :data:`LEAVE_OPEN_EFFECTS`. A fact that is
-null (e.g. a pending count) cannot meet a numeric condition; such pairs are
-listed as ``unknown``. ``test_price`` without ``arms`` assumes a two-arm
-comparison and records that; it is refused when a selected limit row prices
-the test differently, or when the hold exceeds the budget. The block amount of
-``block_quote`` always comes from the limit row, never from the question.
+:data:`CONDITION_OPS`, effects from :data:`LEAVE_OPEN_EFFECTS`:
+
+- ``require``: only pairs that meet the condition may be funded ("only if X";
+  the model never negates a condition). A null fact (e.g. a pending count)
+  does not meet it, so the pair is not funded; it is listed as ``unknown``.
+- ``exclude_pair``: pairs that meet the condition are not funded ("unless X",
+  "not if X"); a null fact leaves the pair in and is listed as ``unknown``.
+- ``hold_all``: the whole budget stays unallocated if the condition holds.
+
+The condition is checked on ``subject_ad_id``'s facts (any of its pairs,
+qualifying or not; refused if they disagree, unless ``scope_id`` narrows them)
+and the effect applies to ``target``: an ad ID or ``"all"``. By default both are
+each qualifying pair itself. ``test_price`` without ``arms`` assumes a two-arm
+comparison and records that; it is refused when a selected limit row prices the
+test differently. Its cost is never subtracted from the budget (§2.1, R29):
+``VerifiedPlan.test_inputs`` carries it with ``available_for_test_usd`` =
+budget - rollout for ``test_shortfall``. The block amount of ``block_quote``
+always comes from the limit row, never from the question.
 
 Steps:
 
@@ -85,7 +97,8 @@ FACT_FIELDS: tuple[str, ...] = ("qualifying_outcomes", "primary.status", "primar
                                 "secondary.status", "secondary.value", "spend_usd")
 STATUS_FIELDS: tuple[str, ...] = ("primary.status", "secondary.status")
 CONDITION_OPS: tuple[str, ...] = ("==", "!=", "<", "<=", ">", ">=")
-LEAVE_OPEN_EFFECTS: tuple[str, ...] = ("exclude_pair", "hold_all")
+LEAVE_OPEN_EFFECTS: tuple[str, ...] = ("require", "exclude_pair", "hold_all")
+TARGET_ALL = "all"
 DEFAULT_ARMS = 2                # a comparison has two arms unless the text says otherwise
 CORRECTION_KINDS: tuple[str, ...] = ("corrected", "rejected", "overridden", "accepted_deviation")
 
@@ -99,6 +112,7 @@ class VerifiedPlan:
     corrections: list[dict[str, Any]] = field(default_factory=list)
     rules_applied: list[dict[str, Any]] = field(default_factory=list)
     rules_refused: list[dict[str, Any]] = field(default_factory=list)
+    test_inputs: list[dict[str, Any]] = field(default_factory=list)   # test_shortfall inputs
 
     @property
     def matches_reference(self) -> bool:
@@ -113,6 +127,7 @@ class VerifiedPlan:
                 "justified_fill": self.justified.allocations,
                 "rules_applied": self.rules_applied, "rules_refused": self.rules_refused,
                 "corrections": self.corrections, "final": self.allocations,
+                "test_inputs": self.test_inputs,
                 "unallocated_budget_usd": self.unallocated,
                 "matches_reference": self.matches_reference}
 
@@ -178,27 +193,24 @@ def _rule_effects(ctx: CaseAllocation, rule_ids: list[str]
             if "why" in res:
                 refused.append({"rule": rid, "kind": kind, "why": res["why"]})
                 continue
-            met = res["met"]
-            if args["effect"] == "exclude_pair":
-                exclusions.update(met)
-            elif met:
+            exclusions.update(res["excluded"])
+            if res["hold_all"]:
                 holds[BUDGET_HOLD] = ctx.budget
             applied.append({"rule": rid, "kind": kind, "field": args["field"], "op": args["op"],
                             "value": res["value"], "effect": args["effect"],
-                            "met": [list(p) for p in met],
+                            "subject": res["subject"], "target": res["target"],
+                            "condition_holds": res.get("condition_holds"),
+                            "met": [list(p) for p in res["met"]],
                             "unknown": [list(p) for p in res["unknown"]],
-                            "held_all": args["effect"] == "hold_all" and bool(met)})
+                            "excluded": [list(p) for p in res["excluded"]],
+                            "held_all": res["hold_all"]})
         elif kind == "test_price":
-            res = _test_hold(ctx, args)
+            # Not a hold (§2.1, R29): the test cost is compared with budget - rollout
+            # after the fill (test_inputs), never subtracted from it.
+            res = _test_cost(ctx, args)
             if "why" in res:
                 refused.append({"rule": rid, "kind": kind, "why": res["why"]})
                 continue
-            if holds.get(BUDGET_HOLD, 0) + res["hold_usd"] > ctx.budget:
-                refused.append({"rule": rid, "kind": kind,
-                                "why": f"test hold {res['hold_usd']} plus earlier holds exceeds "
-                                       f"the budget {ctx.budget}"})
-                continue
-            holds[BUDGET_HOLD] = holds.get(BUDGET_HOLD, 0) + res["hold_usd"]
             applied.append({"rule": rid, "kind": kind, **res})
     return exclusions, holds, fixed, applied, refused
 
@@ -227,8 +239,14 @@ _OPS = {"==": lambda a, b: a == b, "!=": lambda a, b: a != b, "<": lambda a, b: 
 
 
 def _condition(ctx: CaseAllocation, args: Mapping[str, Any]) -> dict[str, Any]:
-    """Evaluate a leave_open_if condition on each qualifying pair (restricted to
-    ``ad_id`` / ``scope_id`` when given). ``{"why"}`` when the rule is malformed."""
+    """Evaluate a leave_open_if condition. ``{"why"}`` when the rule is malformed.
+
+    Without ``subject_ad_id`` each qualifying pair (of ``target``, if given) is
+    its own subject. With ``subject_ad_id`` the condition is read once, on that
+    ad's facts (any of its pairs, qualifying or not; ``scope_id`` narrows them),
+    and the effect lands on ``target``: an ad ID, ``"all"``, or by default the
+    subject's own pairs. Returns ``met`` / ``unknown`` subject pairs, the target
+    pairs, and ``excluded`` / ``hold_all`` for the effect."""
     f, op, effect = args.get("field"), args.get("op"), args.get("effect")
     if f not in FACT_FIELDS:
         return {"why": f"field {f!r} is not one of {FACT_FIELDS}"}
@@ -246,18 +264,68 @@ def _condition(ctx: CaseAllocation, args: Mapping[str, Any]) -> dict[str, Any]:
         value = _num(args.get("value"))
         if value is None:
             return {"why": f"value {args.get('value')!r} is not a number"}
-    met, unknown = [], []
-    for d in ctx.order:
-        if args.get("ad_id") and d.ad_id != args["ad_id"]:
-            continue
-        if args.get("scope_id") and d.scope_id != args["scope_id"]:
-            continue
+    subject, target = args.get("subject_ad_id"), args.get("target")
+    scope = args.get("scope_id")
+    legacy_ad = args.get("ad_id")            # schema v2: restricts each-pair mode to one ad
+
+    def holds(d) -> bool | None:
         fact = pair_fact(d, f)
-        if fact is None:
-            unknown.append(d.pair)
-        elif _OPS[op](fact, value):
-            met.append(d.pair)
-    return {"met": met, "unknown": unknown, "value": value}
+        return None if fact is None else bool(_OPS[op](fact, value))
+
+    def target_pairs(default: list) -> list | None:
+        if target in (None, ""):
+            return default
+        if target == "all":
+            return [d.pair for d in ctx.order]
+        if not any(d.ad_id == target for d in ctx.decisions):
+            return None
+        return [d.pair for d in ctx.order if d.ad_id == target]
+
+    out: dict[str, Any] = {"value": value, "subject": subject or "each pair",
+                           "target": target or ("subject" if subject else "each pair")}
+    if not subject:
+        pool = [d for d in ctx.order
+                if (not legacy_ad or d.ad_id == legacy_ad) and (not scope or d.scope_id == scope)]
+        if target not in (None, "", "all"):
+            pool = [d for d in pool if d.ad_id == target]
+            if not any(d.ad_id == target for d in ctx.decisions):
+                return {"why": f"target {target!r} is not an ad of this case"}
+        res = {d.pair: holds(d) for d in pool}
+        met = [p for p, v in res.items() if v is True]
+        unknown = [p for p, v in res.items() if v is None]
+        if effect == "require":
+            excluded = [p for p, v in res.items() if v is not True]
+        elif effect == "exclude_pair":
+            excluded = met
+        else:
+            excluded = []
+        return {**out, "met": met, "unknown": unknown, "targets": list(res),
+                "excluded": excluded, "hold_all": effect == "hold_all" and bool(met)}
+
+    subj = [d for d in ctx.decisions if d.ad_id == subject and (not scope or d.scope_id == scope)]
+    if not subj:
+        return {"why": f"subject {subject!r} has no pair in this case"}
+    res = {d.pair: holds(d) for d in subj}
+    known = {v for v in res.values() if v is not None}
+    if len(known) > 1:
+        return {"why": f"the condition differs across the subject's pairs {sorted(res)}; "
+                       "give scope_id"}
+    cond = None if None in res.values() else known.pop()
+    if effect == "hold_all" and target not in (None, "", "all"):
+        return {"why": "hold_all holds the whole budget; target must be empty or 'all'"}
+    tps = target_pairs([d.pair for d in ctx.order if d.pair in res])
+    if tps is None:
+        return {"why": f"target {target!r} is not an ad of this case"}
+    if effect == "require":
+        excluded = tps if cond is not True else []
+    elif effect == "exclude_pair":
+        excluded = tps if cond is True else []
+    else:
+        excluded = []
+    return {**out, "met": [p for p, v in res.items() if v is True],
+            "unknown": [p for p, v in res.items() if v is None], "targets": tps,
+            "condition_holds": cond, "excluded": excluded,
+            "hold_all": effect == "hold_all" and cond is True}
 
 
 def _limit_blocks(ctx: CaseAllocation, args: Mapping[str, Any]) -> dict[tuple, tuple]:
@@ -276,9 +344,10 @@ def _limit_blocks(ctx: CaseAllocation, args: Mapping[str, Any]) -> dict[tuple, t
     return out
 
 
-def _test_hold(ctx: CaseAllocation, args: Mapping[str, Any]) -> dict[str, Any]:
-    """per_arm x arms + fees, cross-checked against the selected limit rows'
-    test terms (when any row prices a test)."""
+def _test_cost(ctx: CaseAllocation, args: Mapping[str, Any]) -> dict[str, Any]:
+    """Test cost = per_arm x arms + fees, cross-checked against the selected
+    limit rows' test terms (when any row prices a test). It feeds
+    ``test_shortfall`` (phase 6); it does not change the fill."""
     per_arm = _num(args.get("per_arm_usd"))
     if per_arm is None or per_arm < 0:
         return {"why": "per_arm_usd is not a number"}
@@ -289,7 +358,7 @@ def _test_hold(ctx: CaseAllocation, args: Mapping[str, Any]) -> dict[str, Any]:
     fees = _num(args.get("fees_usd")) if args.get("fees_usd") is not None else 0.0
     if fees is None or fees < 0:
         return {"why": "fees_usd is not a number"}
-    hold = per_arm * int(arms) + fees
+    hold = per_arm * int(arms) + fees          # the estimated test cost
     hold = int(hold) if float(hold).is_integer() else round(hold, 2)
     priced, matched = [], None
     seen = set()
@@ -313,7 +382,7 @@ def _test_hold(ctx: CaseAllocation, args: Mapping[str, Any]) -> dict[str, Any]:
     if priced and matched is None:
         return {"why": f"test price {per_arm} x {int(arms)} + {fees} = {hold} disagrees with "
                        f"the test terms of the selected limit row(s) {priced}"}
-    return {"hold_usd": hold, "per_arm_usd": per_arm, "arms": int(arms),
+    return {"test_cost_usd": hold, "per_arm_usd": per_arm, "arms": int(arms),
             "arms_assumed": arms_given is None, "fees_usd": fees,
             "cross_checked_with": matched}
 
@@ -403,7 +472,25 @@ def verify(plan: Mapping[str, Any], case_context: CaseAllocation) -> VerifiedPla
 
     total = sum(a["amount"] for a in final)
     return VerifiedPlan(final, money(ctx.budget - total), reference, justified, corrections,
-                        applied, refused)
+                        applied, refused, test_inputs(ctx.budget, total, applied))
+
+
+def test_inputs(budget: float | int, rollout: float | int,
+                applied: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``test_shortfall`` inputs for comparisons_json (R9, R29): each applied
+    test_price's cost against ``available_for_test_usd`` = budget - rollout."""
+    available = money(budget - rollout)
+    out = []
+    for a in applied:
+        if a.get("kind") != "test_price":
+            continue
+        cost = a["test_cost_usd"]
+        out.append({"rule": a["rule"], "estimated_cost_usd": cost,
+                    "available_for_test_usd": available,
+                    "test_shortfall_usd": money(cost - available),     # <= 0 means it fits
+                    "fits_budget": cost <= available,
+                    "cross_checked_with": a.get("cross_checked_with")})
+    return out
 
 
 def reference_plan(ctx: CaseAllocation) -> dict[str, Any]:

@@ -31,7 +31,8 @@ from ..limits import LIMIT_STATUS_TAGS
 from ..measurement import EFFECTS
 from ..measurement import STATUSES
 from ..rules import TYPES
-from ..verifier import (CONDITION_OPS, FACT_FIELDS, LEAVE_OPEN_EFFECTS, STATUS_FIELDS)
+from ..verifier import (CONDITION_OPS, FACT_FIELDS, LEAVE_OPEN_EFFECTS, STATUS_FIELDS,
+                        TARGET_ALL)
 
 KINDS: tuple[str, ...] = ("question", "limit", "definition", "audit")
 
@@ -87,6 +88,7 @@ READING_SCHEMAS: dict[str, dict] = {
                 "value": _nullable(S),
                 "effect": _nullable(S, enum=list(LEAVE_OPEN_EFFECTS)),
                 "span": _nullable(S),
+                "subject_ad_id": _nullable(S), "target": _nullable(S),
                 # test_price: per-arm media price, number of arms, one-time fees
                 "per_arm_usd": _nullable(N), "arms": _nullable(I), "fees_usd": _nullable(N),
                 "per_arm_usd_span": _nullable(S), "arms_span": _nullable(S),
@@ -233,6 +235,13 @@ def validate_question(r: Any, text: str) -> list[str]:
             e.append(f"extra_rules[{i}]: hold_for_test rule without args.amount_usd")
         if kind == "leave_open_if":
             check_condition(e, f"extra_rules[{i}].args", args, text)
+            check_id(e, f"extra_rules[{i}].args.subject_ad_id", args.get("subject_ad_id"),
+                     span, text)
+            tgt = args.get("target")
+            if tgt not in (None, "", TARGET_ALL):
+                check_id(e, f"extra_rules[{i}].args.target", tgt, span, text)
+            if args.get("effect") == "hold_all" and tgt not in (None, "", TARGET_ALL):
+                e.append(f"extra_rules[{i}].args.target: hold_all takes no target ad")
         if kind == "test_price":
             check_test_price(e, f"extra_rules[{i}].args", args, span, text)
     for x in r.get("ids_mentioned") or []:
@@ -242,6 +251,8 @@ def validate_question(r: Any, text: str) -> list[str]:
 
 
 _STATUS_WORDS = {"partial_window": "partial"}
+# a sign word reads as a comparison with 0 ("positive net value" -> > 0)
+_ZERO_WORDS = ("positive", "negative")
 
 
 def check_condition(errors: list[str], where: str, args: dict, text: str) -> None:
@@ -275,7 +286,8 @@ def check_condition(errors: list[str], where: str, args: dict, text: str) -> Non
         except ValueError:
             errors.append(f"{where}.value {value!r} is not a number")
             return
-        if span and not any(abs(v - x) < 0.005 for v in numbers_in(span)):
+        signed = abs(x) < 0.005 and any(w in norm(span).lower() for w in _ZERO_WORDS)
+        if span and not signed and not any(abs(v - x) < 0.005 for v in numbers_in(span)):
             errors.append(f"{where}.value={value} does not appear in its span {span!r}")
 
 

@@ -1,6 +1,8 @@
-"""Checkable rule kinds (v7 fix 1, §2.6.1 / §2.6.3): the question schema v2
-(leave_open_if as a structured condition, test_price with spans, block_quote
-as a flag), their validators, and the verifier's checks on synthetic cases."""
+"""Checkable rule kinds (§2.6.1 / §2.6.3): the question schema v3
+(leave_open_if as a structured condition with require / exclude_pair /
+hold_all and a subject and target, test_price with spans and no hold,
+block_quote as a flag), their validators, and the verifier's checks on
+synthetic cases, one per sentence shape in code/docs/conditional_rules.md."""
 import unittest
 
 from agent.interpret import layer
@@ -13,7 +15,9 @@ from tests.synthetic import case, decision, limit, pair, request
 
 Q = ("Commit the last $150 today. Fund the follow-up only if the current cohort has a "
      "confirmed count of zero. A useful comparison requires at least $24 of media per arm "
-     "plus a one-time $6 setup fee across two arms. Book whole blocks only.")
+     "plus a one-time $6 setup fee across two arms. Book whole blocks only. Fund ad_7 only "
+     "if ad_4 has no pending count. Keep the money unspent unless some option has positive "
+     "net value.")
 
 
 def reading(*rules):
@@ -22,7 +26,8 @@ def reading(*rules):
 
 
 def leave_open(**over):
-    args = {"field": "qualifying_outcomes", "op": "==", "value": "0", "effect": "exclude_pair",
+    # "Fund ... only if ... count of zero": require, qualifying_outcomes == 0 (never negated)
+    args = {"field": "qualifying_outcomes", "op": "==", "value": "0", "effect": "require",
             "span": "the current cohort has a confirmed count of zero"}
     args.update(over)
     return {"kind": "leave_open_if", "span": "Fund the follow-up only if the current cohort "
@@ -38,9 +43,9 @@ def test_price(**over):
             "per arm", "args": args}
 
 
-class SchemaV2Test(unittest.TestCase):
+class SchemaV3Test(unittest.TestCase):
     def test_version_and_vocabulary(self):
-        self.assertEqual(load_prompt("interpret_question")[0], "interpret_question/2")
+        self.assertEqual(load_prompt("interpret_question")[0], "interpret_question/3")
         self.assertEqual(layer.VERIFIER_RULE_KINDS, CHECKABLE_KINDS)
         self.assertEqual(set(CHECKABLE_KINDS), {"min_outcomes", "hold_for_test", "block_quote",
                                                 "leave_open_if", "test_price"})
@@ -72,6 +77,26 @@ class SchemaV2Test(unittest.TestCase):
         self.assertTrue(any("takes == or !=" in e for e in validate("question", reading(st2), Q)))
         ok = leave_open(field="primary.status", value="confirmed", span="a confirmed count")
         self.assertEqual(validate("question", reading(ok), Q), [])
+
+    def test_subject_target_and_sign_validation(self):
+        span = "Fund ad_7 only if ad_4 has no pending count"
+        r = {"kind": "leave_open_if", "span": span, "args": {
+            "field": "primary.status", "op": "!=", "value": "pending", "effect": "require",
+            "span": "ad_4 has no pending count", "subject_ad_id": "ad_4", "target": "ad_7"}}
+        self.assertEqual(validate("question", reading(r), Q), [])
+        for bad in ({"subject_ad_id": "ad_9"}, {"target": "ad_9"},
+                    {"effect": "hold_all", "target": "ad_7"}):
+            rr = {**r, "args": {**r["args"], **bad}}
+            self.assertTrue(validate("question", reading(rr), Q), bad)
+        all_ok = {**r, "args": {**r["args"], "target": "all"}}
+        self.assertEqual(validate("question", reading(all_ok), Q), [])
+        # "positive net value" reads as > 0
+        pos = {"kind": "leave_open_if", "span": "unless some option has positive net value",
+               "args": {"field": "primary.value", "op": ">", "value": "0", "effect": "require",
+                        "span": "some option has positive net value"}}
+        self.assertEqual(validate("question", reading(pos), Q), [])
+        self.assertTrue(validate("question", reading(
+            {**pos, "args": {**pos["args"], "value": "5"}}), Q))
 
     def test_test_price_validation(self):
         self.assertEqual(validate("question", reading(test_price()), Q), [])
@@ -123,31 +148,113 @@ class VerifierKindsTest(unittest.TestCase):
         self.assertEqual(ctx.reference_fill().as_set(), self.ref)
         return verify(rules_plan(ctx), ctx)
 
-    # -- leave_open_if
-    def test_leave_open_exclude_pair(self):
-        vp = self.run_rules({"kind": "leave_open_if", "args": {
-            "field": "qualifying_outcomes", "op": "<", "value": "10", "effect": "exclude_pair"}})
-        self.assertEqual(vp.rules_applied[0]["met"], [["ad_2", "s2"]])
+    # -- leave_open_if, one test per shape (code/docs/conditional_rules.md)
+    def lo(self, **args):
+        return {"kind": "leave_open_if", "args": args}
+
+    def test_require_each_pair(self):
+        # "fund only if X": only the pairs that meet X may be funded
+        vp = self.run_rules(self.lo(field="qualifying_outcomes", op=">=", value="10",
+                                    effect="require"))
+        a = vp.rules_applied[0]
+        self.assertEqual(a["excluded"], [["ad_2", "s2"]])
+        self.assertEqual(sorted(a["met"]), [["ad_1", "s1"], ["ad_3", "s3"]])
         self.assertEqual(vp.as_set(), {("ad_1", "s1", 60), ("ad_3", "s3", 90)})
         self.assertTrue(any(c["kind"] == "accepted_deviation" for c in vp.corrections))
 
-    def test_leave_open_hold_all(self):
-        vp = self.run_rules({"kind": "leave_open_if", "args": {
-            "field": "primary.value", "op": ">=", "value": "11", "effect": "hold_all"}})
+    def test_require_count_zero_is_not_negated(self):
+        # the fixture's "only if ... count of zero": nobody here has zero -> nothing funded
+        vp = self.run_rules(self.lo(field="qualifying_outcomes", op="==", value="0",
+                                    effect="require"))
+        self.assertEqual((vp.allocations, vp.unallocated), ([], 150))
+        self.assertEqual(vp.rules_applied[0]["met"], [])
+
+    def test_leave_open_if_none_positive(self):
+        # "leave the budget unallocated if neither offers positive net value"
+        # = require primary.value > 0 on each pair (net-value objective)
+        req = request(objective="net_value", budget=100)
+        d = [decision(pair("ad_1", "s1", objective="net_value", value=-5.0), req, scope_cap=80),
+             decision(pair("ad_2", "s2", objective="net_value", value=30.0), req, scope_cap=80)]
+        rule = {"id": "r0", **self.lo(field="primary.value", op=">", value="0", effect="require")}
+        vp = verify(rules_plan(case(req, d, [rule])), case(req, d, [rule]))
+        self.assertEqual(vp.as_set(), {("ad_2", "s2", 80)})
+        d[1] = decision(pair("ad_2", "s2", objective="net_value", value=0.0), req, scope_cap=80)
+        vp = verify(rules_plan(case(req, d, [rule])), case(req, d, [rule]))
+        self.assertEqual((vp.allocations, vp.unallocated), ([], 100))
+
+    def test_exclude_pair_unless(self):
+        vp = self.run_rules(self.lo(field="qualifying_outcomes", op="<", value="10",
+                                    effect="exclude_pair"))
+        self.assertEqual(vp.rules_applied[0]["met"], [["ad_2", "s2"]])
+        self.assertEqual(vp.as_set(), {("ad_1", "s1", 60), ("ad_3", "s3", 90)})
+
+    def test_hold_all(self):
+        vp = self.run_rules(self.lo(field="primary.value", op=">=", value="11",
+                                    effect="hold_all"))
         self.assertTrue(vp.rules_applied[0]["held_all"])
         self.assertEqual((vp.allocations, vp.unallocated), ([], 150))
-        # not met anywhere -> nothing changes
-        vp = self.run_rules({"kind": "leave_open_if", "args": {
-            "field": "spend_usd", "op": ">", "value": "1000", "effect": "hold_all"}})
+        vp = self.run_rules(self.lo(field="spend_usd", op=">", value="1000", effect="hold_all"))
         self.assertEqual(vp.as_set(), self.ref)
         self.assertEqual(vp.rules_applied[0]["met"], [])
 
-    def test_leave_open_status_and_ad_filter(self):
-        vp = self.run_rules({"kind": "leave_open_if", "args": {
-            "field": "primary.status", "op": "==", "value": "confirmed",
-            "effect": "exclude_pair", "ad_id": "ad_3"}})
-        self.assertEqual(vp.rules_applied[0]["met"], [["ad_3", "s3"]])
+    def test_subject_and_target_differ(self):
+        # "fund ad_3 only if ad_2's count is zero": checked on ad_2, applied to ad_3
+        vp = self.run_rules(self.lo(field="qualifying_outcomes", op="==", value="0",
+                                    effect="require", subject_ad_id="ad_2", target="ad_3"))
+        a = vp.rules_applied[0]
+        self.assertEqual((a["condition_holds"], a["excluded"]), (False, [["ad_3", "s3"]]))
+        self.assertEqual(vp.as_set(), {("ad_1", "s1", 60), ("ad_2", "s2", 70)})
+        # condition holds (ad_2 has 4) -> ad_3 keeps its money
+        vp = self.run_rules(self.lo(field="qualifying_outcomes", op="==", value="4",
+                                    effect="require", subject_ad_id="ad_2", target="ad_3"))
+        self.assertEqual(vp.as_set(), self.ref)
+        # "unless ad_1 has >= 12": exclude every pair
+        vp = self.run_rules(self.lo(field="qualifying_outcomes", op=">=", value="12",
+                                    effect="exclude_pair", subject_ad_id="ad_1", target="all"))
+        self.assertEqual((vp.allocations, vp.unallocated), ([], 150))
+
+    def test_subject_default_target_is_itself(self):
+        vp = self.run_rules(self.lo(field="primary.status", op="==", value="confirmed",
+                                    effect="exclude_pair", subject_ad_id="ad_3"))
+        self.assertEqual(vp.rules_applied[0]["excluded"], [["ad_3", "s3"]])
         self.assertNotIn("ad_3", {a["ad_id"] for a in vp.allocations})
+
+    def test_subject_that_does_not_qualify(self):
+        # the subject's facts are read even when it cannot be funded itself
+        self.d.append(decision(pair("ad_4", "s4", p_status="pending"), self.req))
+        self.d.append(decision(pair("ad_5", "s5", spend=30, outcomes=3, s_value=12,
+                                    meets=False), self.req))
+        self.assertFalse(self.d[3].qualifies or self.d[4].qualifies)
+        # pending count: unknown -> require fails closed for the target
+        vp = self.run_rules(self.lo(field="qualifying_outcomes", op="==", value="0",
+                                    effect="require", subject_ad_id="ad_4", target="ad_1"))
+        a = vp.rules_applied[0]
+        self.assertEqual((a["condition_holds"], a["unknown"]), (None, [["ad_4", "s4"]]))
+        self.assertNotIn("ad_1", {x["ad_id"] for x in vp.allocations})
+        # ... and exclude_pair leaves the target in
+        vp = self.run_rules(self.lo(field="qualifying_outcomes", op="==", value="0",
+                                    effect="exclude_pair", subject_ad_id="ad_4", target="ad_1"))
+        self.assertEqual(vp.as_set(), self.ref)
+        # status of the pending subject is known
+        vp = self.run_rules(self.lo(field="primary.status", op="==", value="pending",
+                                    effect="hold_all", subject_ad_id="ad_4"))
+        self.assertEqual((vp.allocations, vp.unallocated), ([], 150))
+        # a known count on a non-qualifying subject
+        vp = self.run_rules(self.lo(field="qualifying_outcomes", op="<", value="5",
+                                    effect="exclude_pair", subject_ad_id="ad_5", target="ad_2"))
+        self.assertEqual(vp.rules_applied[0]["condition_holds"], True)
+        self.assertNotIn("ad_2", {x["ad_id"] for x in vp.allocations})
+
+    def test_subject_pairs_disagree_needs_scope(self):
+        self.d.append(decision(pair("ad_3", "s4", spend=30, outcomes=2), self.req, scope_cap=10))
+        ctx_rule = self.lo(field="qualifying_outcomes", op=">", value="5", effect="require",
+                           subject_ad_id="ad_3", target="ad_1")
+        ctx = case(self.req, self.d, [{"id": "r0", **ctx_rule}])
+        vp = verify(rules_plan(ctx), ctx)
+        self.assertIn("differs across the subject's pairs", vp.rules_refused[0]["why"])
+        ctx = case(self.req, self.d, [{"id": "r0", **self.lo(**ctx_rule["args"], scope_id="s3")}])
+        vp = verify(rules_plan(ctx), ctx)
+        self.assertEqual(vp.rules_applied[0]["condition_holds"], True)
 
     def test_leave_open_malformed_refused(self):
         for args in ({"field": "ctr", "op": "==", "value": "1", "effect": "exclude_pair"},
@@ -155,44 +262,67 @@ class VerifierKindsTest(unittest.TestCase):
                      {"field": "spend_usd", "op": "<", "value": "x", "effect": "exclude_pair"},
                      {"field": "primary.status", "op": "<", "value": "pending",
                       "effect": "hold_all"},
-                     {"field": "spend_usd", "op": "<", "value": "1", "effect": "drop"}):
+                     {"field": "spend_usd", "op": "<", "value": "1", "effect": "drop"},
+                     {"field": "spend_usd", "op": "<", "value": "1", "effect": "require",
+                      "subject_ad_id": "ad_9"},
+                     {"field": "spend_usd", "op": "<", "value": "1", "effect": "require",
+                      "target": "ad_9"},
+                     {"field": "spend_usd", "op": "<", "value": "1", "effect": "hold_all",
+                      "subject_ad_id": "ad_1", "target": "ad_2"}):
             vp = self.run_rules({"kind": "leave_open_if", "args": args})
             self.assertEqual(vp.as_set(), self.ref, args)
             self.assertEqual(len(vp.rules_refused), 1, args)
 
-    # -- test_price
-    def test_test_price_hold_cross_checked(self):
+    # -- test_price: validated and costed, never a hold (§2.1, R29)
+    def test_test_price_is_not_a_hold(self):
         vp = self.run_rules({"kind": "test_price",
                              "args": {"per_arm_usd": 24, "arms": 2, "fees_usd": 6}})
         a = vp.rules_applied[0]
-        self.assertEqual((a["hold_usd"], a["cross_checked_with"], a["arms_assumed"]),
+        self.assertEqual((a["test_cost_usd"], a["cross_checked_with"], a["arms_assumed"]),
                          (54, "ad-limit_ad_1_s1", False))
-        # 150 - 54 = 96: ad_1 60, ad_2 36
-        self.assertEqual(vp.as_set(), {("ad_1", "s1", 60), ("ad_2", "s2", 36)})
-        self.assertEqual(vp.unallocated, 54)
+        self.assertEqual(vp.as_set(), self.ref)           # the fill is unchanged
+        self.assertEqual(vp.unallocated, 0)
+        # available_for_test = budget - rollout = 150 - 150 = 0 -> shortfall 54
+        self.assertEqual(vp.test_inputs, [{
+            "rule": "r0", "estimated_cost_usd": 54, "available_for_test_usd": 0,
+            "test_shortfall_usd": 54, "fits_budget": False,
+            "cross_checked_with": "ad-limit_ad_1_s1"}])
+        self.assertEqual(vp.trace()["test_inputs"], vp.test_inputs)
+
+    def test_test_price_fits_after_rollout(self):
+        # R29: case_636-like numbers: budget 150, rollout 90 -> 60 available, cost 50 fits
+        self.d[2] = decision(pair("ad_3", "s3", spend=220, outcomes=20), self.req, scope_cap=0)
+        self.d[1] = decision(pair("ad_2", "s2", spend=40, outcomes=4), self.req, scope_cap=30)
+        self.ref = {("ad_1", "s1", 60), ("ad_2", "s2", 30)}
+        vp = self.run_rules({"kind": "test_price", "args": {"per_arm_usd": 25, "arms": 2}})
+        self.assertEqual(vp.rules_refused[0]["why"][:10], "test price")   # row says $24 + $6
+        self.d[0] = decision(pair("ad_1", "s1", spend=96, outcomes=12), self.req,
+                             scope_cap=100, lim=limit("ad_1", "s1", 60))
+        vp = self.run_rules({"kind": "test_price", "args": {"per_arm_usd": 25, "arms": 2}})
+        self.assertEqual(vp.test_inputs[0]["available_for_test_usd"], 60)
+        self.assertEqual((vp.test_inputs[0]["test_shortfall_usd"],
+                          vp.test_inputs[0]["fits_budget"]), (-10, True))
+        self.assertEqual(vp.unallocated, 60)
 
     def test_test_price_two_arms_assumed(self):
         vp = self.run_rules({"kind": "test_price", "args": {"per_arm_usd": 24, "fees_usd": 6}})
         self.assertEqual((vp.rules_applied[0]["arms"], vp.rules_applied[0]["arms_assumed"]),
                          (2, True))
 
-    def test_test_price_refused(self):
-        # disagrees with the selected limit row's test terms ($24 per arm, $6 setup)
+    def test_test_price_refused_or_uncross_checked(self):
         vp = self.run_rules({"kind": "test_price", "args": {"per_arm_usd": 30, "arms": 2}})
         self.assertIn("disagrees", vp.rules_refused[0]["why"])
-        self.assertEqual(vp.as_set(), self.ref)
-        # matches the row's terms but 24 x 7 + 6 = 174 exceeds the $150 budget
+        self.assertEqual((vp.as_set(), vp.test_inputs), (self.ref, []))
+        # a cost above the budget is a shortfall, not a refusal
         vp = self.run_rules({"kind": "test_price", "args": {"per_arm_usd": 24, "arms": 7,
                                                             "fees_usd": 6}})
-        self.assertIn("exceeds the budget", vp.rules_refused[0]["why"])
+        self.assertEqual(vp.test_inputs[0]["estimated_cost_usd"], 174)
+        self.assertEqual(vp.as_set(), self.ref)
+        # without a priced limit row the cost is used uncross-checked
         self.d[0] = decision(pair("ad_1", "s1", spend=96, outcomes=12), self.req,
                              scope_cap=100, lim=limit("ad_1", "s1", 60))
-        vp = self.run_rules({"kind": "test_price", "args": {"per_arm_usd": 80, "arms": 2}})
-        self.assertIn("exceeds the budget", vp.rules_refused[0]["why"])
-        self.assertEqual(vp.as_set(), self.ref)
-        # without a priced limit row, the hold applies uncross-checked
         vp = self.run_rules({"kind": "test_price", "args": {"per_arm_usd": 10, "arms": 3}})
-        self.assertEqual((vp.rules_applied[0]["hold_usd"],
+        self.assertEqual((vp.rules_applied[0]["test_cost_usd"],
                           vp.rules_applied[0]["cross_checked_with"]), (30, None))
 
     # -- block_quote
@@ -215,6 +345,29 @@ class VerifierKindsTest(unittest.TestCase):
                                                                  "for the next flight: $80 total."))
         vp = self.run_rules({"kind": "block_quote", "args": {}})
         self.assertNotIn("ad_2", {a["ad_id"] for a in vp.allocations})
+
+
+class AppliedRulesReportTest(unittest.TestCase):
+    def test_report_lists_rule_span_args_and_change(self):
+        from types import SimpleNamespace
+        from evaluation.applied_rules import report_md
+        req = request(budget=100)
+        d = [decision(pair("ad_1", "s1", spend=80, outcomes=10), req, scope_cap=60),
+             decision(pair("ad_2", "s2", spend=40, outcomes=4), req, scope_cap=60)]
+        rules = [{"id": "q_abc#1", "kind": "leave_open_if", "span": "only if ten or more",
+                  "args": {"field": "qualifying_outcomes", "op": ">=", "value": "10",
+                           "effect": "require"}},
+                 {"id": "q_abc#2", "kind": "leave_open_if", "span": "x",
+                  "args": {"field": "ctr", "op": "==", "value": "1", "effect": "require"}}]
+        ctx = case(req, d, rules)
+        vp = verify(rules_plan(ctx), ctx)
+        out = SimpleNamespace(verified=vp, allocation=ctx, row={"case_id": "syn_1"})
+        md = report_md([out], {"syn_1": {("ad_1", "s1"): 60, ("ad_2", "s2"): 40}})
+        self.assertIn("Applied: 1. Refused by the verifier: 1.", md)
+        self.assertIn("| syn_1 | `q_abc` | leave_open_if | only if ten or more |", md)
+        self.assertIn("ad_2/s2 40→0", md)          # rule effect and vs --llm off
+        self.assertIn("## Refused", md)
+        self.assertIn("No question rule was applied", report_md([]))
 
 
 if __name__ == "__main__":

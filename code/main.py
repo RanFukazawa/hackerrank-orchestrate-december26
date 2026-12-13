@@ -46,6 +46,24 @@ from agent.writer import write_csv, write_json  # noqa: E402
 
 STAGE_CHOICES = ("question", "limit", "definition", "audit", "vision")
 INTERPRET_REPORT = CODE_DIR / "evaluation" / "interpret_conflicts.md"
+APPLIED_RULES_REPORT = CODE_DIR / "evaluation" / "applied_rules.md"
+
+
+def write_applied_rules(ds: Dataset, outputs) -> None:
+    """evaluation/applied_rules.md: each question rule the verifier applied or
+    refused, with its allocation change vs the reference fill and vs --llm off
+    (the listed cases re-run with the catalog check and regex readings)."""
+    from agent import readings
+    from evaluation.applied_rules import report_md
+    base = BaselineCreativeProvider.from_dataset(ds)
+    off = {}
+    for o in outputs:
+        if o.verified.rules_applied or o.verified.rules_refused:
+            r = run_case(ds, o.allocation.request, base, mode=MODE_OFF,
+                         readings_source=readings.RegexReadings())
+            off[o.row["case_id"]] = {(a["ad_id"], a["scope_id"]): a["amount"]
+                                     for a in r.verified.allocations}
+    APPLIED_RULES_REPORT.write_text(report_md(outputs, off), encoding="utf-8")
 
 
 def run(ds: Dataset, requests, out_csv: Path, trace_dir: Path | None, run_id: str,
@@ -189,6 +207,15 @@ def run_model_stages(ds: Dataset, args) -> tuple[bool, dict]:
         if res.stopped in ("daily_cap", "rate_limited", "error"):
             break
     print("usage by stage: " + json.dumps(ledger.summary()))
+    # Outputs need every stage's cache, not only the stages run now (no call here).
+    from agent.llm.batching import pending_items
+    rest = [x for x in STAGE_CHOICES if x not in (args.stage or STAGE_CHOICES)]
+    for spec, items in build_stages(ds, rest):
+        left = pending_items(spec, items, cache, args.model)
+        if left:
+            complete = False
+            results[spec.name] = {"stopped": "not selected", "pending": len(left)}
+            print(f"[{spec.name}] not selected: {len(left)} item(s) still uncached")
     return complete, {"results": results, "fallback": fallback}
 
 
@@ -278,6 +305,8 @@ def main(argv=None) -> int:
                   args.run_id, provider, mode, table, source)
         smp = run(ds, samples, sample_csv, CODE_DIR / "runs" / "traces" if traces else None,
                   args.run_id, provider, mode, table, source)
+        if mode == MODE_INTERPRET and not args.cases:
+            write_applied_rules(ds, out)
     print(f"readings: --interpret {args.interpret} ({source.name})")
     print(f"run {args.run_id}: {len(out)} scored rows -> {scored_csv}; "
           f"{len(smp)} sample rows -> {sample_csv}; {time.time() - t0:.1f}s")

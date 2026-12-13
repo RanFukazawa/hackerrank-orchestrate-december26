@@ -7,11 +7,14 @@ Archive paths keep the ``code/`` prefix, so the documented run command
 (``python3 code/main.py``) works when the archive is extracted next to the
 kickoff ``dataset/``.
 
+Included: ``code/traces/`` (one trace per scored case; SUBMISSION.md asks for
+the scored agent traces). ``tests/test_packaging.py`` scans every staged text
+file for absolute paths, the home-directory username and key-like strings.
+
 Excluded:
 
 - ``code/runs/``: model caches, the daily quota counter, the usage ledger,
   the re-queue file, measured media tokens, sample outputs and sample traces;
-- ``code/traces/``: per-case run traces (generated);
 - caches and editor/OS files (``__pycache__``, ``*.pyc``, ``.DS_Store``),
   virtual environments, and any ``.env`` file or key file.
 
@@ -29,7 +32,7 @@ from pathlib import Path
 CODE_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = CODE_DIR.parent
 
-EXCLUDED_DIRS: tuple[str, ...] = ("runs", "traces")          # top level of code/
+EXCLUDED_DIRS: tuple[str, ...] = ("runs",)          # top level of code/; traces/ is kept
 EXCLUDED_ANY_DIR: tuple[str, ...] = ("__pycache__", ".pytest_cache", ".venv", "venv",
                                      "node_modules", ".git", ".idea", ".vscode")
 EXCLUDED_NAMES: tuple[str, ...] = (".env", ".DS_Store")

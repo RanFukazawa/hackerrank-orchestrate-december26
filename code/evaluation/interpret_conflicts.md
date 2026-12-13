@@ -5,9 +5,208 @@ Model `gemini-3.8-flash`. A conflict is a disagreement on a numeric field or a g
 | kind | texts | LLM readings | regex fallback | agree | disagree | conflicts |
 |---|---|---|---|---|---|---|
 | question | 366 | 0 | 366 | 0 | 0 | 0 |
-| limit | 263 | 0 | 263 | 0 | 0 | 0 |
+| limit | 263 | 263 | 0 | 165 | 98 | 5 |
 | definition | 166 | 166 | 0 | 166 | 0 | 0 |
 | audit | 205 | 205 | 0 | 202 | 3 | 0 |
+
+## limit: 5 conflicts, 93 other disagreements
+
+- **CONFLICT** `l_05556686e9`: test_terms.setup_usd: llm=None regex=0.0; creative_requirement present: llm=False regex=True
+  - text: Signed placement clearance for the current rollout. London talent clearance for the new overlay begins 2026-12-10. The existing booth cut remains approved for rollout. Media is $23 per arm with no setup charge. The slot takes 19 unique elig
+- **CONFLICT** `l_15d4d4a39b`: test_terms.setup_usd: llm=None regex=0.0; creative_requirement present: llm=False regex=True
+  - text: Signed placement clearance for the current rollout. London talent clearance for the new overlay begins 2026-12-11. The existing booth cut remains approved for rollout. Media is $23 per arm with no setup charge. The slot takes 19 unique elig
+- **CONFLICT** `l_481128572a`: test_terms.per_arm_usd: llm=19.0 regex=None; test_terms.available_per_arm: llm=28.0 regex=None
+  - text: Provisional accelerated quote: $19 and 28 available per arm. The audience roster had not been deduplicated when this was quoted.
+- **CONFLICT** `l_139f2bf0a9`: test_terms.per_arm_usd: llm=22.0 regex=None; test_terms.required_per_arm: llm=16.0 regex=None; test_terms.available_per_arm: llm=17.0 regex=None; test_terms.daily_per_arm: llm=16.0 regex=None
+  - text: Both slots attach to this general PDF version and share the same US population rules. Start February 22 and allow two more days after delivery for confirmed download and failure reports. Standard costs $28 total, needs 24 assigned users per
+- **CONFLICT** `l_c942c5da03`: test_terms.per_arm_usd: llm=22.0 regex=None; test_terms.required_per_arm: llm=16.0 regex=None; test_terms.available_per_arm: llm=13.0 regex=None; test_terms.daily_per_arm: llm=16.0 regex=None; no_capacity: llm=True regex=False
+  - text: Both slots attach to this general PDF version and share the same US population rules. Start February 22 and allow two more days after delivery for confirmed download and failure reports. Standard costs $28 total, needs 24 assigned users per
+- **differs** `l_04b0231353`: status_tags: llm=['ops_cap', 'signed_clearance'] regex=['ops_cap']
+  - text: Boston operations cleared up to $55 of additional spend for this placement and variant.
+- **differs** `l_1eb1a9145f`: status_tags: llm=['revised', 'signed_clearance'] regex=['revised']
+  - text: Revised placement clearance after the next inventory check.
+- **differs** `l_fb4db3137c`: status_tags: llm=['approval', 'ops_update'] regex=['ops_update']
+  - text: Updated operations approval for worker slots for the assigned tests and review exercise. Availability is local and cannot be transferred.
+- **differs** `l_0fa0237e1e`: status_tags: llm=['approval', 'backup'] regex=['backup']
+  - text: Approved local backup capacity.
+- **differs** `l_1ba6404605`: status_tags: llm=['approval', 'ops_update'] regex=['ops_update']
+  - text: Updated operations approval for eligible SKU units with a holiday pickup promise. Availability is local and cannot be transferred.
+- **differs** `l_2996410326`: status_tags: llm=['approval', 'ops_update'] regex=['ops_update']
+  - text: Updated operations approval for verified response capacity for the assigned guide. Availability is local and cannot be transferred.
+- **differs** `l_1aeef43f2a`: status_tags: llm=['approval', 'ops_update'] regex=['ops_update']
+  - text: Updated operations approval for Soundgear Clips stock in the eligible delivery zone. Availability is local and cannot be transferred.
+- **differs** `l_c9a1c1e0bb`: status_tags: llm=['approval', 'ops_update'] regex=['ops_update']
+  - text: Updated operations approval for participating retailer stock for featured flavors. Availability is local and cannot be transferred.
+- **differs** `l_77c85d371f`: status_tags: llm=['approval', 'ops_update'] regex=['ops_update']
+  - text: Updated operations approval for featured multipacks in the local fulfillment window. Availability is local and cannot be transferred.
+- **differs** `l_bfcbc8a920`: status_tags: llm=['approval', 'ops_update'] regex=['ops_update']
+  - text: Updated operations approval for compatible case models in serviceable pin codes. Availability is local and cannot be transferred.
+- **differs** `l_4c489f13a8`: status_tags: llm=['approval', 'ops_update'] regex=['ops_update']
+  - text: Updated operations approval for participating store pickup slots. Availability is local and cannot be transferred.
+- **differs** `l_984169c292`: status_tags: llm=['approval', 'ops_update'] regex=['ops_update']
+  - text: Updated operations approval for inventory for eligible Fold8 switchers. Availability is local and cannot be transferred.
+- **differs** `l_1b796b4672`: status_tags: llm=['approval', 'ops_update'] regex=['ops_update']
+  - text: Updated operations approval for eligible first-order stock while drop is live. Availability is local and cannot be transferred.
+- **differs** `l_122f571b77`: status_tags: llm=['approval', 'ops_update'] regex=['ops_update']
+  - text: Updated operations approval for campaign delivery in eligible adult exercise areas. Availability is local and cannot be transferred.
+- **differs** `l_05ba94cbbf`: status_tags: llm=['approval', 'ops_update'] regex=['ops_update']
+  - text: Updated operations approval for stock and contribution by Coastal Collection SKU. Availability is local and cannot be transferred.
+- **differs** `l_7e32c7911f`: status_tags: llm=['approval', 'ops_update'] regex=['ops_update']
+  - text: Updated operations approval for supported trade-in devices before the price list changes. Availability is local and cannot be transferred.
+- **differs** `l_da73482af5`: status_tags: llm=['approval', 'ops_update'] regex=['ops_update']
+  - text: Updated operations approval for workspaces that can connect both assigned test channels. Availability is local and cannot be transferred.
+- **differs** `l_0bac2493a7`: status_tags: llm=['approval', 'ops_update'] regex=['ops_update']
+  - text: Updated operations approval for eligible dealer appointments by trim and market. Availability is local and cannot be transferred.
+- **differs** `l_a9bcd8cb18`: status_tags: llm=['approval', 'ops_update'] regex=['ops_update']
+  - text: Updated operations approval for approved colorway and sizes available to ship. Availability is local and cannot be transferred.
+- **differs** `l_1c8689a307`: status_tags: llm=['approval', 'ops_update'] regex=['ops_update']
+  - text: Updated operations approval for playset SKU stock before the gift-delivery promise. Availability is local and cannot be transferred.
+- **differs** `l_a377093510`: status_tags: llm=['signed_clearance'] regex=[]
+  - text: Seattle mobile video clearance. Keep the app order-ahead message and show a working pickup-time choice in the video itself. The caption and destination must stay unchanged.
+- **differs** `l_86bb2329c7`: status_tags: llm=['next_release'] regex=['next_window']
+  - text: The next placement takes caption-only units. Use the same order-ahead offer and Install Now button.
+- **differs** `l_7d4a2d1785`: status_tags: llm=['cross_check', 'signed_clearance'] regex=['cross_check']
+  - text: Cross-check this unit against the same placement sign-off. Seattle mobile video clearance. Keep the app order-ahead message and show a working pickup-time choice in the video itself. The caption and destination must stay unchanged.
+- **differs** `l_afdedb1326`: creative_requirement present: llm=True regex=False
+  - text: The preliminary quote assumed a motion placement that would show the app selector.
+- **differs** `l_af3c0448c5`: status_tags: llm=['next_release', 'superseded_note'] regex=[]
+  - text: Motion inventory resumes at the next release. This later assignment replaces the caption-only placement.
+- **differs** `l_be7231b2b3`: creative_requirement present: llm=True regex=False
+  - text: The working draft still describes the ownership-awareness Learn More placement.
+- **differs** `l_767c8a3b88`: creative_requirement present: llm=False regex=True
+  - text: The next review adds an ownership awareness slot. The booking cap applies only after that review is effective.
+- **differs** `l_3fdb589f1d`: creative_requirement present: llm=True regex=False
+  - text: Preliminary art request was for a matcha comparison card, subject to pickup inventory.
+- **differs** `l_c5b0c027da`: status_tags: llm=['next_window', 'revised'] regex=[]
+  - text: Both styles are expected after the next pickup delivery. Expand to the two-drink artwork after this revision is visible.
+- **differs** `l_a97516789d`: creative_requirement present: llm=True regex=False; status_tags: llm=['superseded_note'] regex=['provisional']
+  - text: The earlier pickup brief requested a single Da Hong Pao cup.
+- **differs** `l_f82e21d675`: creative_requirement present: llm=True regex=False
+  - text: The mock-up initially used a swipe gallery followed by an in-hand photo.
+- **differs** `l_63fe1c33cf`: status_tags: llm=['next_release'] regex=['next_window']
+  - text: The next placement is the swipe gallery. Keep its cover and in-hand photo in the supplied order.
+- **differs** `l_b2a6151484`: creative_requirement present: llm=True regex=False
+  - text: Preliminary inventory assumed a single in-hand tile.
+- **differs** `l_608237220e`: status_tags: llm=['signed_clearance'] regex=[]
+  - text: Swipe inventory is signed for the full Stack Leatherette gallery. Start on the card showing several case colors and keep a later dark-red in-hand frame. A stand-alone tile cannot use this booking.
+- **differs** `l_5b4d505ed1`: status_tags: llm=['next_window', 'revised'] regex=[]
+  - text: The cover slot is withdrawn in the next account review. Only the in-hand single tile is allowed after that revision.
+- **differs** `l_4497753536`: status_tags: llm=['cross_check', 'signed_clearance'] regex=['cross_check']
+  - text: Cross-check this unit against the same placement sign-off. Swipe inventory is signed for the full Stack Leatherette gallery. Start on the card showing several case colors and keep a later dark-red in-hand frame. A stand-alone tile cannot us
+- **differs** `l_571a0ff3fa`: creative_requirement present: llm=True regex=False
+  - text: The initial request was for the live postal booth cut.
+- **differs** `l_208db78ea0`: status_tags: llm=['next_window'] regex=[]
+  - text: Talent clearance for the live booth returns at the later creative review.
+- **differs** `l_fffe0b2b30`: creative_requirement present: llm=True regex=False
+  - text: The initial order called for a graphic-only creative for mute autoplay.
+- **differs** `l_c327c76ed9`: status_tags: llm=['signed_clearance'] regex=[]
+  - text: Talent window for the live postal booth is cleared. Keep both the physical Postal Service sign and the presenter's purple gift message board visible in the cut. The animated-only card is not in this booking.
+- **differs** `l_49b36bb568`: creative_requirement present: llm=False regex=True; status_tags: llm=['next_window', 'signed_handoff'] regex=[]
+  - text: The live talent placement switches to a graphic-only flight after the next handoff.
+- **differs** `l_d03ce9c3d4`: status_tags: llm=['cross_check', 'signed_clearance'] regex=['cross_check']
+  - text: Cross-check this unit against the same placement sign-off. Talent window for the live postal booth is cleared. Keep both the physical Postal Service sign and the presenter's purple gift message board visible in the cut. The animated-only ca
+- **differs** `l_388722cc19`: creative_requirement present: llm=True regex=False
+  - text: The provisional layout was for the direct dealer calendar with an E-Tech artwork label.
+- **differs** `l_43e3703a6c`: status_tags: llm=['next_window'] regex=[]
+  - text: The dealer calendar replaces the consideration page in the next schedule.
+- **differs** `l_15dd7bc9a4`: creative_requirement present: llm=True regex=False
+  - text: The unsigned version assumed a Learn More unit on the consideration page.
+- **differs** `l_0918fc10a4`: status_tags: llm=['next_release', 'not_current'] regex=['not_current']
+  - text: Next roster refresh adds eight unique recipients per arm. It is too late to use as an approved quote at the current cutoff.
+- **differs** `l_df1d1b7fe0`: status_tags: llm=['next_window'] regex=[]
+  - text: For the next Nashik placement, the only cleared render of the common storefront photo is the top 76% of its height, with the supplied Nashik caption and CTA unchanged. Artwork showing another store address is excluded. Both historical arms 
+- **differs** `l_68ff527f3d`: status_tags: llm=['not_current', 'revised'] regex=['finance_terms', 'not_current']
+  - text: Next-cycle finance revision: contribution $11.45 before incentive. Not approved for the current booking.
+- **differs** `l_2db6257790`: status_tags: llm=['not_current', 'revised'] regex=['finance_terms', 'not_current']
+  - text: Next-cycle finance revision: contribution $8.10 before incentive. Not approved for the current booking.
+- **differs** `l_0b63fba2a6`: status_tags: llm=['not_current', 'revised'] regex=['finance_terms', 'not_current']
+  - text: Next-cycle finance revision: contribution $12.75 before incentive. Not approved for the current booking.
+- **differs** `l_7d6c513e5e`: status_tags: llm=['not_current', 'revised'] regex=['finance_terms', 'not_current']
+  - text: Next-cycle finance revision: contribution $8.25 before incentive. Not approved for the current booking.
+- **differs** `l_9a6067c385`: status_tags: llm=['not_current', 'revised'] regex=['finance_terms', 'not_current']
+  - text: Next-cycle finance revision: contribution $30.25 before incentive. Not approved for the current booking.
+- **differs** `l_65d46704b4`: status_tags: llm=['not_current', 'revised'] regex=['finance_terms', 'not_current']
+  - text: Next-cycle finance revision: contribution $20.05 before incentive. Not approved for the current booking.
+- **differs** `l_ae8a92a8e7`: status_tags: llm=['not_current', 'revised'] regex=['finance_terms', 'not_current']
+  - text: Next-cycle finance revision: contribution $8.35 before incentive. Not approved for the current booking.
+- **differs** `l_1cf33a2c8b`: status_tags: llm=['not_current', 'revised'] regex=['finance_terms', 'not_current']
+  - text: Next-cycle finance revision: contribution $13.85 before incentive. Not approved for the current booking.
+- **differs** `l_77b5af57f7`: status_tags: llm=['not_current', 'revised'] regex=['finance_terms', 'not_current']
+  - text: Next-cycle finance revision: contribution $7.45 before incentive. Not approved for the current booking.
+- **differs** `l_b5741261f3`: status_tags: llm=['not_current', 'revised'] regex=['finance_terms', 'not_current']
+  - text: Next-cycle finance revision: contribution $10.40 before incentive. Not approved for the current booking.
+- **differs** `l_2cbf81f6ab`: status_tags: llm=['provisional', 'signed_clearance', 'superseded_note'] regex=['provisional', 'superseded_note']
+  - text: Preliminary slot spec superseded by the signed handoff. Publisher clearance now requires a visible working pickup-time selector. The full-length presentation is approved for this slot.
+- **differs** `l_a8fff0107f`: status_tags: llm=['next_window', 'signed_clearance'] regex=['next_window']
+  - text: Next booking proposal. Different slot requirements after this report becomes visible. Publisher clearance now requires a visible working pickup-time selector. The full-length presentation is approved for this slot.
+- **differs** `l_4db0a0f638`: status_tags: llm=['signed_clearance', 'signed_handoff'] regex=['signed_handoff']
+  - text: Signed trafficking handoff for both trial variants in this placement. Publisher clearance now requires a visible working pickup-time selector. The full-length presentation is approved for this slot. The approved package uses the delivered a
+- **differs** `l_a57109b6e0`: status_tags: llm=['next_release', 'next_window'] regex=['next_window']
+  - text: Next booking proposal. Different slot requirements after this report becomes visible. For the workflow-results slot, viewers must see the populated weekly shift schedule. A window that shows only the prompt is insufficient.
+- **differs** `l_d6872ab8a6`: status_tags: llm=['next_release', 'next_window'] regex=['next_window']
+  - text: Next booking proposal. Different slot requirements after this report becomes visible. The awareness slot requires the original group-chat problem to be visible before introducing any build workflow.
+- **differs** `l_eb150004b0`: status_tags: llm=['next_release', 'next_window'] regex=['next_window']
+  - text: Next booking proposal. Different slot requirements after this report becomes visible. The fit placement requires a side-on view that makes the position of the blue open-ear clip visible while the wearer is moving.
+- **differs** `l_ec905398db`: status_tags: llm=['next_release', 'next_window'] regex=['next_window']
+  - text: Next booking proposal. Different slot requirements after this report becomes visible. The training-story slot needs the forward-facing outdoor running footage with the training caption. A fit-only side profile does not satisfy this placemen
+- **differs** `l_e495fa558a`: status_tags: llm=['next_release', 'next_window'] regex=['next_window']
+  - text: Next booking proposal. Different slot requirements after this report becomes visible. The output-verification slot requires the generated draft with its Highlights section visible. A setup modal does not count as a result.
+- **differs** `l_1eb52e8085`: status_tags: llm=['next_release', 'next_window'] regex=['next_window']
+  - text: Next booking proposal. Different slot requirements after this report becomes visible. The onboarding slot needs the actual automation setup dialog and its trigger fields. Showing generated notes alone cannot fill it.
+- **differs** `l_ba7f0e3c53`: status_tags: llm=['next_release', 'next_window'] regex=['next_window']
+  - text: Next booking proposal. Different slot requirements after this report becomes visible. The reminder placement requires the purple Payment Links title card to be readable. A checkout capture cannot fill this slot. The destination remains the 
+- **differs** `l_6093213551`: status_tags: llm=['next_release', 'next_window'] regex=['next_window']
+  - text: Next booking proposal. Different slot requirements after this report becomes visible. The test-flow explainer slot needs a readable example checkout and a visible payment-method list. The destination and the reported qualifying event remain
+- **differs** `l_d4bce20cd1`: status_tags: llm=['next_release', 'next_window'] regex=['next_window']
+  - text: Next booking proposal. Different slot requirements after this report becomes visible. The work-session slot needs the opening shot with the presenter visibly at an open laptop. The discussion-only framing is outside its clearance.
+- **differs** `l_0695b1aedf`: status_tags: llm=['signed_clearance', 'signed_handoff'] regex=['signed_handoff']
+  - text: Signed trafficking handoff for both trial variants in this placement. The dialogue teaser slot requires the green-sweater discussion shot with the laptop out of frame. The account cleared the interview excerpt for this slot. The approved pa
+- **differs** `l_ab600e7b39`: status_tags: llm=['provisional', 'signed_clearance', 'superseded_note'] regex=['provisional', 'superseded_note']
+  - text: Preliminary slot spec superseded by the signed handoff. The dialogue teaser slot requires the green-sweater discussion shot with the laptop out of frame. The account cleared the interview excerpt for this slot.
+- **differs** `l_d960df45a3`: status_tags: llm=['next_release', 'next_window', 'signed_clearance'] regex=['next_window']
+  - text: Next booking proposal. Different slot requirements after this report becomes visible. The dialogue teaser slot requires the green-sweater discussion shot with the laptop out of frame. The account cleared the interview excerpt for this slot.
+- **differs** `l_e9effeeae9`: status_tags: llm=['next_release', 'next_window'] regex=['next_window']
+  - text: Next booking proposal. Different slot requirements after this report becomes visible. The flavor-first retailer placement requires a legible Salted Caramel Creme wrapper in the opening second. A lifestyle shot with an uncertain flavor label
+- **differs** `l_356a6995f0`: status_tags: llm=['next_release', 'next_window'] regex=['next_window']
+  - text: Next booking proposal. Different slot requirements after this report becomes visible. The commuter-story placement must introduce the bar with the train rider visibly holding it. An isolated pack shot cannot fill this reservation.
+- **differs** `l_336bceb949`: status_tags: llm=['provisional', 'signed_clearance', 'superseded_note'] regex=['provisional', 'superseded_note']
+  - text: Preliminary slot spec superseded by the signed handoff. The sponsor has cleared only the financial-services PDF and its matching cover. Keep the edition name visible in the delivered artwork.
+- **differs** `l_01b8522ba8`: status_tags: llm=['next_release', 'next_window', 'signed_clearance'] regex=['next_window']
+  - text: Next booking proposal. Different slot requirements after this report becomes visible. The sponsor has cleared only the financial-services PDF and its matching cover. Keep the edition name visible in the delivered artwork.
+- **differs** `l_36d6fe9b6c`: status_tags: llm=['next_release', 'next_window'] regex=['next_window']
+  - text: Next booking proposal. Different slot requirements after this report becomes visible. Use the general engineering PDF this flight. The visible cover must be the general edition, with no "for Financial Services" label.
+- **differs** `l_2ba72bd982`: status_tags: llm=['signed_clearance', 'signed_handoff'] regex=['signed_handoff']
+  - text: Signed trafficking handoff for both trial variants in this placement. The sponsor has cleared only the financial-services PDF and its matching cover. Keep the edition name visible in the delivered artwork. The approved package uses the deli
+- **differs** `l_4d59832a02`: status_tags: llm=['next_release', 'next_window'] regex=['next_window']
+  - text: Next booking proposal. Different slot requirements after this report becomes visible. Demonstration inventory is available if the actual image shows the tilted dresser and open drawers. The headline-only comparison asset is outside this slo
+- **differs** `l_edbd6d44b3`: status_tags: llm=['next_release', 'next_window'] regex=['next_window']
+  - text: Next booking proposal. Different slot requirements after this report becomes visible. The model-check education slot needs the written anchoring safety headline and model-check caption. Do not ship the demonstration-only tilt visual in this
+- **differs** `l_fbd2631f7c`: status_tags: llm=['provisional', 'signed_clearance', 'superseded_note'] regex=['provisional', 'superseded_note']
+  - text: Preliminary slot spec superseded by the signed handoff. The trade-in slot is cleared for the light silver device hero. Match the visible finish, not a color claimed only in copy.
+- **differs** `l_86fee5d9ac`: status_tags: llm=['next_release', 'next_window', 'signed_clearance'] regex=['next_window']
+  - text: Next booking proposal. Different slot requirements after this report becomes visible. The trade-in slot is cleared for the light silver device hero. Match the visible finish, not a color claimed only in copy.
+- **differs** `l_13192d5c23`: status_tags: llm=['signed_clearance', 'signed_handoff'] regex=['signed_handoff']
+  - text: Signed trafficking handoff for both trial variants in this placement. The dark device hero is the version cleared under this display inventory. A silver-device front-and-back render is not approved for this reservation. The approved package
+- **differs** `l_6860ecb361`: status_tags: llm=['provisional', 'signed_clearance', 'superseded_note'] regex=['provisional', 'superseded_note']
+  - text: Preliminary slot spec superseded by the signed handoff. The dark device hero is the version cleared under this display inventory. A silver-device front-and-back render is not approved for this reservation.
+- **differs** `l_ff5408f578`: status_tags: llm=['next_release', 'next_window', 'signed_clearance'] regex=['next_window']
+  - text: Next booking proposal. Different slot requirements after this report becomes visible. The dark device hero is the version cleared under this display inventory. A silver-device front-and-back render is not approved for this reservation.
+- **differs** `l_8e04968fcf`: status_tags: llm=['signed_clearance', 'signed_handoff'] regex=['signed_handoff']
+  - text: Signed trafficking handoff for both trial variants in this placement. The trade-in slot is cleared for the light silver device hero. Match the visible finish, not a color claimed only in copy. The approved package uses the delivered ad and 
+- **differs** `l_1bcce3c1a7`: status_tags: llm=['next_release', 'next_window'] regex=['next_window']
+  - text: Next booking proposal. Different slot requirements after this report becomes visible. The current Hyderabad inventory requires the offer explanation in Telugu body copy. A shared image and English button do not establish body-copy language.
+- **differs** `l_df4a480b2e`: status_tags: llm=['next_release', 'next_window'] regex=['next_window']
+  - text: Next booking proposal. Different slot requirements after this report becomes visible. The placement partner has signed off only the English body copy for this booking. The offer and button stay as served.
+- **differs** `l_cccabed50b`: status_tags: llm=['next_release', 'next_window'] regex=['next_window']
+  - text: Next booking proposal. Different slot requirements after this report becomes visible. The black SKU placement is reserved for the all-black shoe shown in the image. The white SKU cannot be used in this booking.
+- **differs** `l_2843358cd9`: status_tags: llm=['approval', 'signed_handoff'] regex=['signed_handoff']
+  - text: Signed trafficking handoff for both trial variants in this placement. The white SKU display is the only approved presentation for this placement. The still must visibly show a light upper and contrasting Swoosh. The approved package uses th
+- **differs** `l_218818bd7e`: status_tags: llm=['next_release', 'next_window'] regex=['next_window']
+  - text: Next booking proposal. Different slot requirements after this report becomes visible. The white SKU display is the only approved presentation for this placement. The still must visibly show a light upper and contrasting Swoosh.
+- **differs** `l_5610af18ac`: status_tags: llm=['next_release', 'next_window'] regex=['next_window']
+  - text: Next booking proposal. Different slot requirements after this report becomes visible. The pantry-restock placement requires the solo kitchen-counter sequence. The family table version is booked separately and cannot substitute.
+- **differs** `l_76cbe38d63`: status_tags: llm=['next_release', 'next_window'] regex=['next_window']
+  - text: Next booking proposal. Different slot requirements after this report becomes visible. The meal-planning placement is cleared only for a playback window with the shared meal table visibly on screen.
 
 ## audit: 0 conflicts, 3 other disagreements
 

@@ -208,6 +208,17 @@ def plan_stage(spec: StageSpec, items: list[Item], cache: ItemCache, model: str
             "calls": len(batches), "batches": [batch_estimate(b, spec) for b in batches]}
 
 
+def pending_items(spec: StageSpec, items: list[Item], cache: ItemCache, model: str,
+                  queue_file: Path | None = config.QUEUE_FILE,
+                  max_attempts: int = config.MAX_ATTEMPTS) -> list[str]:
+    """IDs of the items a run would still send (no call made): uncached, and not
+    already given up on in an earlier run (those fall back to the regex reading)."""
+    tmp = StageResult(spec.name, model)
+    saved = load_queue(queue_file, spec, model) if queue_file else {}
+    return [x.id for x in (_uncached(i, spec, model, cache, tmp) for i in items)
+            if x is not None and saved.get(x.hash, {}).get("attempts", 0) < max_attempts]
+
+
 def run_stage(spec: StageSpec, items: list[Item], client: BaseClient, cache: ItemCache,
               ledger: UsageLedger, max_attempts: int = config.MAX_ATTEMPTS,
               max_calls: int | None = None, queue_file: Path | None = config.QUEUE_FILE,

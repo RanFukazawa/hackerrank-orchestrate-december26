@@ -13,7 +13,8 @@ from pathlib import Path
 from unittest import mock
 
 from agent.llm import config
-from agent.llm.batching import Item, Outcome, StageSpec, pack, plan_stage, run_stage
+from agent.llm.batching import (Item, Outcome, StageSpec, pack, pending_items, plan_stage,
+                                 run_stage)
 from agent.llm.cache import ItemCache, cache_key
 from agent.llm.client import (FakeClient, GeminiClient, RateLimited, ResponseFormatError,
                               load_api_key)
@@ -436,6 +437,17 @@ class RunStageTest(TmpMixin, unittest.TestCase):
         self.run_(toy_spec(max_items=3), toy_items(3), self.fake(toy_responder()))
         p = plan_stage(toy_spec(max_items=3), toy_items(7), self.cache, "gemini-3.8-flash")
         self.assertEqual((p["cached_units"], p["uncached_items"], p["calls"]), (3, 4, 2))
+
+    def test_pending_items_without_a_call(self):
+        # an unselected stage counts as incomplete while items are uncached ...
+        self.run_(toy_spec(max_items=3), toy_items(3), self.fake(toy_responder()))
+        self.assertEqual(pending_items(toy_spec(), toy_items(5), self.cache, "gemini-3.8-flash",
+                                       self.qfile), ["t3", "t4"])
+        # ... but not for items already given up on (they fall back to regex)
+        self.run_(toy_spec(max_items=5), toy_items(5), self.fake(lambda body: {"items": []}),
+                  max_attempts=2)
+        self.assertEqual(pending_items(toy_spec(), toy_items(5), self.cache, "gemini-3.8-flash",
+                                       self.qfile, max_attempts=2), [])
 
     def test_ledger_summary(self):
         self.run_(toy_spec(max_items=3), toy_items(4), self.fake(toy_responder()))
