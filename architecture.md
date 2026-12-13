@@ -1,10 +1,24 @@
 # Campaign agent: architecture design
 
-Status: draft v4 (design only, no code yet). v1 was written without repository access. v2 checked it against the SQLite schemas, `sample_output.csv` and `output_json.md`. v3 sets the fill, metric and builder rules from the 37 worked samples. v4 adds a question-type taxonomy built from the 500 scored requests, a creative check, and the model configuration. See [v3 → v4](#revision-log-v3--v4), [v2 → v3](#revision-log-v2--v3) and [v1 → v2](#revision-log-v1--v2).
+Status: draft v5 (design only, no code yet). v1 was written without repository access. v2 checked it against the SQLite schemas, `sample_output.csv` and `output_json.md`. v3 sets the fill, metric and builder rules from the 37 worked samples. v4 adds a question-type taxonomy built from the 500 scored requests, a creative check, and the model configuration. v5 settles the pre-implementation open questions from the data. See [v4 → v5](#revision-log-v4--v5), [v3 → v4](#revision-log-v3--v4), [v2 → v3](#revision-log-v2--v3) and [v1 → v2](#revision-log-v1--v2).
 
 Design principle: **the deterministic core produces a complete, valid `output.csv` with no API key.** The Gemini layer is optional and improves question parsing, creative inspection and wording. **The model never sets a number.** Allocations, metrics, statuses, limit checks and every number quoted in text come only from the core's facts packet. Every model call is cached, rate-limited and resumable because the free tier has strict request quotas.
 
 ---
+
+## Revision log (v4 → v5)
+
+Answers to v4's "Still open" list, checked read-only against the SQLite files, `marketing_requests.csv` and `sample_output.csv`.
+
+| # | v4 said | Finding | v5 fix |
+|---|---|---|---|
+| R31 | Open: convert `remaining_capacity` to dollars with observed CPO or a stated rate? | All 792 `ad_limits` rows have `max_spend_usd`; none relies on capacity alone. Of the 18 capacity rows, 17 are $0 / 0 units, and the other (`ad-limit_01`, case_01: $55, 12 units × $9 CPO = $108) is bound by the dollar cap, which the sample uses ($55) | **Resolved: no conversion.** The cap is always `max_spend_usd`. `remaining_capacity = 0` means don't fund (the same as a $0 cap). `limits.py` asserts that capacity × CPO ≥ the dollar cap and logs a warning if that ever fails |
+| R32 | Open: confirm the tie-break (qualifying count, then `ad_id`) | No sample decides a tie. 30 scored cases have twin ads in one scope with identical spend and counts (e.g. case_61 ad_63/ad_64, case_132 ad_09/ad_11). All 30 are placement-review or "which image" questions, so the **creative check**, not a number, decides them | Tie order: (1) creative-check verdict (only a compliant ad qualifies), (2) higher qualifying count, (3) lower `ad_id` number. The trace records `tie_broken_by`; the evaluator warns on any tie decided by (3). With the LLM off, unclear verdicts leave twins unfunded, so the no-key run will under-fund about 30 cases. `--llm off` results must say so |
+| R33 | Open: where do signed notes, handoffs, clearances, sign-offs and audits live? | **`ad_limits.reason`** holds the creative requirements for each (scope, ad): 273 rows mention clearance (148), handoff (122), production (20) or sign-off (18), e.g. `ad-limit_771` "maximum 4-second video slot… played portion must… show the order-ahead message". Chains like "Preliminary slot spec superseded by the signed handoff" resolve correctly under latest-`reported_on`: in 184 pairs with ≥ 2 applicable rows, the latest is never provisional, and no two rows share a `reported_on`. **Audits** are in `ab_tests.assignment_method` (60 "audit" mentions, e.g. "Owner-signed pilot audit. Eligibility was established before randomization…" vs "repeat shoppers from the assigned panel"); 20 `changed_element` rows say "the traffic handoff also reports a CTA difference… verify against the ad catalog and playback window". Not in `measurement_definition`, `ads` or scope fields | The creative check reads the requirement from the **selected limit row** (same selection as the cap) and checks it against `ads.ad_copy` / `cta` / media / the video segment window. A slot length limit (e.g. 4 s) is checked against `video_segment_metrics` bounds, and the `reference` cites the window. The audit gate reads `assignment_method` + `held_fixed` (keyword map: randomized before eligibility, mutually exclusive, contamination / repeat panel / cross-listing) |
+| R34 | Test prices come from the question text | Test terms also sit in `ad_limits.reason` (62 rows contain `$`), e.g. `ad-limit_10`: "$22 for each arm… readout setup is $6 once. Each arm must book 15 distinct eligible recipients… 18 assigned per arm per day. Allow two days after delivery…" | Rule parser reads **request text and the case's selected limit reasons**. `test_shortfall` uses per-arm floor × 2 + one-time fees; a new `test_timing` calculator uses ceil(required per arm ÷ daily assignment) + reporting lag days vs the result date. Each term cites its `ad-limit_` ID |
+| R35 | Open: residue case_162, case_303; pass-1 ordering | Both residue questions are creative compliance ("Use its signed creative and destination conditions…"; "With the Mumbai slot in the current placement note…"). Pass-1 ordering can't be checked until the regexes exist | Add pass-2 phrases `signed creative`, `destination conditions`, `placement note` → **500/500 classified, no residue**. The extractor is now only for unmatched rules, never for the type. `test_taxonomy.py` runs **all** patterns per case and fails on any multi-match without an explicit precedence entry (checked in phase 1) |
+| R36 | `max_outcomes_count`: "`projected` status" | No sample output uses `projected` anywhere; decision_metrics objects have only the keys from R18 | Primary stays the confirmed historical count (R16). A "how many" answer goes in an extra `forecast` object on the funded pair, `{"name":"projected_outcomes","value":n,"unit":"count","status":"projected"}`, and only when the question asks |
+| — | Open: free-tier RPM/RPD for the pinned model | Not in the repo or the data; AI Studio shows it per project | **Still open, but doesn't block phases 1–6**; needed in phase 7 |
 
 ## Revision log (v3 → v4)
 
@@ -174,7 +188,7 @@ flowchart TD
     H --> I
     P --> I
     I -- no --> R["Keep in decision_metrics<br/>with reason, no money"]
-    I -- yes --> J["get_ad_limits(scope, ad, as_of, deadline)<br/>dollar cap or unit cap × CPO"]
+    I -- yes --> J["get_ad_limits(scope, ad, as_of, deadline)<br/>max_spend_usd; capacity 0 = no fund;<br/>reason → creative requirement + test terms"]
     J --> K["Rank by objective"]
     K --> L["Greedy fill per pair:<br/>min(ad cap, scope room, budget left), floor $"]
     P --> M["Type handlers<br/>block quotes, min outcomes,<br/>reference delivery"]
@@ -205,7 +219,7 @@ flowchart TD
 - **Operator.** `<=` passes when value ≤ limit; `>=` passes when value ≥ limit. A value exactly at the limit passes.
 - **Pooling.** Deliveries of the same ad × scope (or the same A/B arm) are summed before rates are computed, and every delivery ID is cited. **Mixed rule:** if any delivery's primary or secondary is pending at `as_of`, the pooled value is `null` with status `pending`, and the settled part goes only to the trace and the evidence detail. The pair is not funded.
 - **Never fund:** ineligible scopes (even in the same city as an eligible one, as in case_02's Chicago `scope_35`), peer ads, scopes with no case, zero caps, ads whose secondary metric fails or is unknown, and `net_value` pairs with net ≤ 0.
-- **Greedy fill.** Sort qualifying pairs by the objective's rank key (ties: higher qualifying count, then lower `ad_id` number). For each pair: `amount = floor(min(ad_cap, scope_cap − already_in_scope, budget − already_allocated))`; skip if ≤ 0. Several ads can share a scope (case_16, case_26). Missing caps count as unlimited.
+- **Greedy fill.** Sort qualifying pairs by the objective's rank key (ties, R32: creative-check verdict, then higher qualifying count, then lower `ad_id` number; trace records `tie_broken_by`). For each pair: `amount = floor(min(ad_cap, scope_cap − already_in_scope, budget − already_allocated))`; skip if ≤ 0. Several ads can share a scope (case_16, case_26). Missing caps count as unlimited.
 - **Test cost** goes in `comparisons_json` and is never subtracted from `unallocated_budget_usd`.
 - **Format.** Allocations and `unallocated_budget_usd` are whole dollars. Metric values are rounded to 2 decimals and use `percent` / `USD` / `count` units as in `sample_output.csv`. JSON is compact, with `[]` for empty arrays.
 
@@ -245,6 +259,7 @@ Each calculator is a pure function of the facts. Results go into the facts packe
 | `projected_outcomes` | floor(allocation ÷ CPO) | "How many…" |
 | `projected_block_outcomes` | floor(quote ÷ historical spend × historical outcomes); whole blocks only | Block quotes, fixed options |
 | `language_match` | ad copy language vs scope `language` | Language arms |
+| `test_timing` | ceil(required per arm ÷ daily assignment per arm) + reporting lag days, compared with the result date; terms from the request or `ad_limits.reason` (R34) | `fits_deadline`, sample-size feasibility |
 
 **Rationale templates**, one per question type (e.g. `pick_creative`, `block_quote`, `min_outcomes`, `ab_readout`, `test_proposal`, `net_value_lead`), each with slots for the calculator outputs above, for example:
 
@@ -286,17 +301,17 @@ Two-pass classifier in `rules.py`. **Pass 1** matches the opening phrase of a te
 | `ab_readout` | 22 | Review an A/B report, assigned-arm readout or assignment audit | Arm metrics, pooling, assignment check | Fallback only |
 | `revise_creative` | 20 | Revise after a weak launch; conditional rules ("only if settled count is zero") | `min_outcome_check` (zero case), proposed test | Writer |
 | `placement_review` | 20 | Fund an existing ad whose creative must show a required element | **Creative check** | Yes (verdict) |
-| `max_outcomes_count` | 18 | "How many…" outcomes can the budget buy | `projected_outcomes` (floor), `projected` status | No |
+| `max_outcomes_count` | 18 | "How many…" outcomes can the budget buy | `projected_outcomes` (floor) in an extra `forecast` object (R36); primary stays the confirmed count | No |
 | `net_value_lead` | 16 | Which product leads on contribution; per-ad terms in text | `net_per_dollar`, net ≤ 0 guard | No |
 | `split_markets` | 16 | Split $X across markets | Allocation | No |
 | `test_pricing` | 15 | Price a test per arm / from a placement quote | `test_shortfall`, timing slack | Writer |
 | `block_quote` | 12 | Whole signed blocks or fixed booking options | `projected_block_outcomes` = floor(quote ÷ historical spend × outcomes) | No |
 | `funnel_disagreement` | 12 | Why the early count and the final result disagree | `funnel_to_outcome_share` | No |
-| `creative_compliance` (pass 2) | 43 | Check the actual image, clip or copy against a signed note, handoff or clearance | **Creative check**, `video_segments` window | Yes (verdict) |
-| `audit_gate` (pass 2) | 12 | A source, routing or practice audit must pass before funding | Audit gate (floor check) before allocation | No |
+| `creative_compliance` (pass 2) | 45 | Check the actual image, clip or copy against a signed note, handoff or clearance | **Creative check**, `video_segments` window | Yes (verdict) |
+| `audit_gate` (pass 2) | 12 | A source, routing or practice audit must pass before funding | Audit gate before allocation, from `ab_tests.assignment_method` + `held_fixed` (R33) | No |
 | `ab_readout_freeform` (pass 2) | 11 | Free-form experiment readout ("what did the comparison establish") | As `ab_readout` | Fallback only |
 | `language_ab` (pass 2) | 6 | Language arms (Telugu, Spanish) | `language_match`: copy language **and** audience language setting | Fallback only |
-| residue | 2 | case_162, case_303 | Rule extractor | Yes |
+| residue | 0 | case_162 and case_303 moved to `creative_compliance` (R35), so its count is 45 | — | — |
 
 Model-call estimate from this table: the creative check covers about 63 cases, but verdicts are cached per (media file, requirement), so far fewer calls. Writer calls run only for types marked "Writer" or with creative or test content. Every other type is fully deterministic with templates.
 
@@ -426,7 +441,7 @@ code/
 │   ├── retrieval.py         # as_of-filtered tools incl. ab_tests, video segments, ads, peers
 │   ├── measurement.py       # measurement_definition / window gate → status
 │   ├── metrics.py           # pooling (mixed rule), primary/secondary values, limit check
-│   ├── limits.py            # ad_limits selection, unit → dollar caps
+│   ├── limits.py            # ad_limits selection (latest applicable row), dollar cap, reason → requirement + test terms
 │   ├── rules.py             # two-pass question taxonomy (§2.5) + rule extraction (regex)
 │   ├── handlers/            # one module per question type
 │   ├── allocator.py         # qualify, rank, greedy whole-dollar fill
@@ -464,7 +479,7 @@ code/
 
 ## 6. Build order (no key needed until phase 7)
 
-1. **Schemas, loader, taxonomy.** Write `loader.py` and `retrieval.py` for all 9 tables with `as_of` filtering, and the two-pass classifier with `test_taxonomy.py` (498/500 + residue). Locate where the "signed note / handoff / clearance / production sign-off / audit" facts live in the data.
+1. **Schemas, loader, taxonomy.** Write `loader.py` and `retrieval.py` for all 9 tables with `as_of` filtering, and the two-pass classifier with `test_taxonomy.py` (500/500, no multi-match without precedence, R35). Parse creative requirements and test terms from `ad_limits.reason` and audit text from `ab_tests.assignment_method` (R33, R34).
 2. **Measurement gate and limits.** List the distinct `measurement_definition` and `ad_limits.reason` texts, build the keyword map, hand-check it on scored cases, and write `limits.py`.
 3. **Metric engine.** Reproduce the case_01 numbers ($6 and $9 per order, 12% / 4% / 3.33% / pending), the case_12 net values (436 / 343 / 150) and the case_03 count (17). Add the pooling test on case_58.
 4. **Allocator.** Reproduce case_01 ($55 / $110 / $15), case_02 ($77 / $77 / $17), case_16 ($30 + $45 in `scope_93`, $89, $36 left) and case_26 ($25 + $50 in `scope_70`, $87, $0 left).
@@ -485,11 +500,12 @@ Resolved by the data:
 - Gemini model: `gemini-3.8-flash`, pinned (v4).
 - Whole dollars: every sample allocation and remainder is a whole number; budgets and caps in the data are too (v3).
 - `max_confirmed_outcomes` / `net_value` primary metric: count/confirmed and total net USD (v3).
+- Unit caps: no conversion; the cap is always `max_spend_usd`, and `remaining_capacity = 0` means don't fund (v5, R31).
+- Ranking ties: the creative check breaks the 30 twin-ad ties; numeric fallback after that (v5, R32).
+- Where signed notes, handoffs, clearances and audits live: `ad_limits.reason` (selected limit row) and `ab_tests.assignment_method` / `changed_element` / `held_fixed` (v5, R33). Test terms are there too (R34).
+- Taxonomy residue: both cases are `creative_compliance`; 500/500 classified (v5, R35).
 
 Still open:
 
-- Unit caps (`remaining_capacity`): use observed CPO or a stated rate when converting to dollars? Floor the result to whole dollars either way.
-- Ranking ties: confirm the tie-break (qualifying count, then `ad_id`) against samples in phase 4.
-- Free-tier RPM/RPD for `gemini-3.8-flash` on this project (read in AI Studio before phase 7).
-- Where do the "signed placement note", "handoff", "clearance", "production sign-off" and audit results live? (Likely `ad_limits.reason`, `measurement_definition` or scope fields; confirm in phase 1.) The creative check and audit gate depend on it.
-- Taxonomy edge cases: confirm the residue (case_162, case_303) and that pass-1 order doesn't misfile questions that match two templates.
+- Free-tier RPM/RPD for `gemini-3.8-flash` on this project (read in AI Studio before phase 7). Doesn't block phases 1–6.
+- Pass-1 multi-match ordering: enforced by `test_taxonomy.py` once the regexes exist (phase 1). It's a test, not a design decision.
