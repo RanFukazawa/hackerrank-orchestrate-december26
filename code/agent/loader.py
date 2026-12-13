@@ -15,8 +15,8 @@ from typing import Any, Iterable
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DATASET_DIR = REPO_ROOT / "dataset"
 
-# The dataset ships 8 SQLite files (architecture.md says "9 DBs"; the ninth
-# source-ID prefix, ``case_``, comes from the request CSV, not a database).
+# 8 SQLite files, one table each. The ninth source-ID prefix (``case_``)
+# comes from the request CSV, not a database: "8 tables + case_ from the CSV".
 DB_NAMES: tuple[str, ...] = (
     "ab_tests",
     "ad_limits",

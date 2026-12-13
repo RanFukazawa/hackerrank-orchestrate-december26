@@ -43,7 +43,7 @@ Each finding was checked against `dataset/sample_output.csv`, `dataset/sample_ma
 | R15 | Writer drafts the rationale from facts | Answers depend on derived numbers, such as how far a rate sits from the limit or what one more failure would do. Without them the writer would compute numbers itself | Add **answer calculators** for each question type (pp cushion, +1 stress test, outcomes per $100, net per dollar, min-outcome check, test shortfall). Their results go into the facts packet, and the writer may only quote them. Each question type also gets a **rationale template** that includes these numbers |
 | R16 | `max_confirmed_outcomes` → `projected` status; `net_value` ranked "per dollar" with no reported value | Samples: `max_confirmed_outcomes` primary is `{"unit":"count","status":"confirmed"}` and equals `qualifying_outcomes` (case_03: 17 = 17; 10 of 10 objects confirmed). `net_value` primary = (value − incentive) × outcomes − spend, matching all 16 objects (case_12: 26 × 19 − 58 = 436; case_27: 42 × 19 − 71 = 727) | `max_confirmed_outcomes` primary = historical qualifying count, unit `count`, status `confirmed`. `net_value` primary = total net in USD; rank by net per dollar of spend; **never fund net ≤ 0**. `projected` only for forecast fields the request asks for |
 | R17 | "Fill: min(scope cap, ad cap, remaining)"; open question on several ads per scope | Several ads per scope are allowed: case_16 `scope_93` (cap $75) funds ad_69 $30 (`ad-limit_05`) + ad_70 $45; case_26 `scope_70` (cap $105) funds ad_120 $25 (`ad-limit_06`) + ad_117 $50, where $50 is the budget left over. Every allocation and `unallocated_budget_usd` in the samples is a whole number, as are all budgets and caps in the data | **Greedy fill** over qualifying ad × scope pairs in rank order: each gets min(ad cap, remaining scope room, remaining budget). Several ads per scope are allowed. Allocations are rounded down to whole dollars and `unallocated` = budget − sum (whole dollars) |
-| R18 | JSON builders: "build the 6 JSON columns" | No field spec. Samples: 266 of 270 `decision_metrics` objects carry `spend_usd` and `qualifying_outcomes`, 4 also carry secondary `numerator`/`denominator`, and failing and pending pairs are listed too. `evidence_refs` prefixes: `secondary-report_` 270, `outcome-report_` 269, `delivery_` 78, `scope_` 67, `case_` 37, `ad_` 15, `ad-limit_` 10, `video-segment_` 4, `ab-test_` 2. Every sample `source_id` exists as a DB primary key or request `case_id` | **Builder spec** (§2.4): fields for every candidate pair, including failing ones; detail patterns for each source type; `source_id` = the raw DB key, with no remapping (prefixes confirmed for all 9 tables) |
+| R18 | JSON builders: "build the 6 JSON columns" | No field spec. Samples: 266 of 270 `decision_metrics` objects carry `spend_usd` and `qualifying_outcomes`, 4 also carry secondary `numerator`/`denominator`, and failing and pending pairs are listed too. `evidence_refs` prefixes: `secondary-report_` 270, `outcome-report_` 269, `delivery_` 78, `scope_` 67, `case_` 37, `ad_` 15, `ad-limit_` 10, `video-segment_` 4, `ab-test_` 2. Every sample `source_id` exists as a DB primary key or request `case_id` | **Builder spec** (§2.4): fields for every candidate pair, including failing ones; detail patterns for each source type; `source_id` = the raw DB key, with no remapping (prefixes confirmed for the 8 tables + `case_` from the CSV) |
 | R19 | Batch cases by campaign into one prompt | Each campaign's cases use 4–5 different `as_of` dates within a 4-day window. Pending reports settle and restatements land inside that window, so a shared prompt would leak later evidence into earlier cases | **No batching for the writer or extractor**: one case per prompt, built only from that case's `as_of`-filtered facts. Only media descriptions are batched (they don't depend on time) |
 | R20 | Validator: "per-field fallback" for text | Nothing stopped the writer from stating a number that isn't in the facts | Validator extracts every number from model text (`$`, `%`, counts, dates, timestamps) and requires each to match a facts-packet value (with tolerance for rounding). Any miss → that field falls back to its template |
 | R21 | Pooling: sum across deliveries | No rule for a pair where some deliveries are settled and others pending. Checked all 10 multi-delivery pairs after the `as_of` cutoff: 9 have consistent status; in the 10th, `scope_241`/`ad_184` (case_58), both deliveries are pending at `as_of` 2026-08-28, and their settled restatements arrive 2026-09-01 | **Mixed rule:** if every delivery is settled, pool. If any is pending, the pooled primary is `pending` with `value: null`, the settled counts are reported in the trace and evidence detail only, and the pair is not funded. Covered by a unit test on case_58 |
@@ -217,7 +217,7 @@ flowchart TD
 - **Cutoff.** Every table with `reported_on` (outcomes, secondary, limits, A/B, video segments) drops rows after `as_of`. For each (delivery, event), the latest report on or before `as_of` wins. (Checked: no client delivery has `delivery_date > as_of`; 54 outcome and 11 secondary rows in scored cases fall after the cutoff.)
 - **Pending is not zero.** `count IS NULL` / `numerator IS NULL` means `value: null`, `status: "pending"`, `meets_limit: null`. A measured zero stays `0`. If `settles_on` is after the decision deadline, the rationale says the result arrives too late.
 - **Right event.** Count only `stage = 'outcome'` rows whose `event` equals `success_event`. Funnel rows are never the primary result.
-- **Measurement gate.** A placeholder or dashboard row is `unavailable` when a signed report exists, and that signed report is used instead. "Review still open" is `pending`. "Final day incomplete", or a `window_days` shorter than the brief's window, is `partial_window`. The keyword map lives in `measurement.py` and matches on phrases, not whole strings (166 distinct definitions, many differing only by date). Samples never trigger it (R22), so it is hand-checked on scored cases and unit-tested on synthetic rows.
+- **Measurement gate.** A placeholder or dashboard row is `unavailable` when a signed report exists, and that signed report is used instead. "Review still open" is `pending`. "Final day incomplete", or a `window_days` shorter than the brief's window, is `partial_window`. The keyword map lives in `measurement.py` and matches on phrases, not whole strings (166 distinct definitions, 50 normalized phrases). Samples never trigger it (R22), so it is hand-checked on scored cases (`docs/phase2_measurement_definitions.md`) and unit-tested on synthetic rows.
 - **Operator.** `<=` passes when value ≤ limit; `>=` passes when value ≥ limit. A value exactly at the limit passes.
 - **Pooling.** Deliveries of the same ad × scope (or the same A/B arm) are summed before rates are computed, and every delivery ID is cited. **Mixed rule:** if any delivery's primary or secondary is pending at `as_of`, the pooled value is `null` with status `pending`, and the settled part goes only to the trace and the evidence detail. The pair is not funded.
 - **Never fund:** ineligible scopes (even in the same city as an eligible one, as in case_02's Chicago `scope_35`), peer ads, scopes with no case, zero caps, ads whose secondary metric fails or is unknown, and `net_value` pairs with net ≤ 0.
@@ -275,7 +275,7 @@ Templates are the no-key output and the per-field fallback. The writer gets the 
 
 - **`allocations_json`:** `{"ad_variant_id", "scope": {"scope_id"}, "allocation_usd": int}` in fill order.
 - **`decision_metrics_json`:** one object for **every candidate ad × eligible scope pair**, including failing and pending ones: `ad_variant_id`, `scope`, `spend_usd`, `qualifying_outcomes`, `primary {name, value, unit, status}`, `secondary {name, value, unit, status, operator, limit, meets_limit}`. Add secondary `numerator` / `denominator` when the decision turns on the counts (small denominators, stress tests).
-- **`evidence_refs_json`:** `source_id` = the raw DB primary key, or the request `case_id`. Prefixes, confirmed in all 9 tables: `case_`, `scope_`, `delivery_`, `outcome-report_`, `secondary-report_`, `ad-limit_`, `ab-test_` (`arm_` for arms), `video-segment_`, `ad_`. Detail patterns:
+- **`evidence_refs_json`:** `source_id` = the raw DB primary key, or the request `case_id`. Prefixes, confirmed in the 8 tables + `case_` from the CSV: `case_`, `scope_`, `delivery_`, `outcome-report_`, `secondary-report_`, `ad-limit_`, `ab-test_` (`arm_` for arms), `video-segment_`, `ad_`. Detail patterns:
 
 | Source | Detail pattern (sample style) |
 |---|---|
@@ -289,7 +289,7 @@ Templates are the no-key output and the per-field fallback. The writer gets the 
 
 ### 2.5 Question taxonomy (from the 500 scored requests)
 
-Two-pass classifier in `rules.py`. **Pass 1** matches the opening phrase of a templated question; **pass 2** matches keywords in free-form questions. Order matters: a question is assigned to the first matching type. `tests/test_taxonomy.py` fails if any scored `case_id` is unclassified or changes type unexpectedly.
+Two-pass classifier in `rules.py`. **Pass 1** matches the opening phrase of a templated question; **pass 2** matches keywords in free-form questions. Every pattern of both passes is evaluated; a question matching more than one type needs an explicit entry in `rules.PRECEDENCE` (3 entries, 23 cases), and losing types stay as facets. `tests/test_taxonomy.py` fails if any scored `case_id` is unclassified, hits a multi-match without a precedence entry, or changes type. Counts below are the implemented ones (phase 1); v5 estimates in brackets where they differ.
 
 | Type | n | What the question tests | Core handler and calculators | Model? |
 |---|---|---|---|---|
@@ -300,20 +300,20 @@ Two-pass classifier in `rules.py`. **Pass 1** matches the opening phrase of a te
 | `proxy_metric_credit` | 34 | A deck credits a creative on a proxy (clicks, installs, starts) | `funnel_to_outcome_share`, proxy leader vs outcome leader | No |
 | `usable_spend_timing` | 34 | "Which additional spend can we actually use" before a cutoff | Caps, `ad_limits` timing, `settles_on` vs deadline | No |
 | `single_edit_credit` | 30 | Credit one creative edit for a lift | Comparison engine attribution verdict (isolated vs full-ad) | Fallback only |
-| `ab_readout` | 22 | Review an A/B report, assigned-arm readout or assignment audit | Arm metrics, pooling, assignment check | Fallback only |
+| `ab_readout` | 18 (v5 22) | Review an A/B report, assigned-arm readout or assignment audit | Arm metrics, pooling, assignment check | Fallback only |
 | `revise_creative` | 20 | Revise after a weak launch; conditional rules ("only if settled count is zero") | `min_outcome_check` (zero case), proposed test | Writer |
 | `placement_review` | 20 | Fund an existing ad whose creative must show a required element | **Creative check** | Yes (verdict) |
 | `max_outcomes_count` | 18 | "How many…" outcomes can the budget buy | `projected_outcomes` (floor) in an extra `forecast` object (R36); primary stays the confirmed count | No |
 | `net_value_lead` | 16 | Which product leads on contribution; per-ad terms in text | `net_per_dollar`, net ≤ 0 guard | No |
 | `split_markets` | 16 | Split $X across markets | Allocation | No |
-| `test_pricing` | 15 | Price a test per arm / from a placement quote | `test_shortfall`, timing slack | Writer |
+| `test_pricing` | 21 (v5 15; 14 pass 1 + 7 pass 2) | Price a test per arm / from a placement quote | `test_shortfall`, timing slack | Writer |
 | `block_quote` | 12 | Whole signed blocks or fixed booking options | `projected_block_outcomes` = floor(quote ÷ historical spend × outcomes) | No |
 | `funnel_disagreement` | 12 | Why the early count and the final result disagree | `funnel_to_outcome_share` | No |
-| `creative_compliance` (pass 2) | 45 | Check the actual image, clip or copy against a signed note, handoff or clearance | **Creative check**, `video_segments` window | Yes (verdict) |
-| `audit_gate` (pass 2) | 12 | A source, routing or practice audit must pass before funding | Audit gate before allocation, from `ab_tests.assignment_method` + `held_fixed` (R33) | No |
-| `ab_readout_freeform` (pass 2) | 11 | Free-form experiment readout ("what did the comparison establish") | As `ab_readout` | Fallback only |
-| `language_ab` (pass 2) | 6 | Language arms (Telugu, Spanish) | `language_match`: copy language **and** audience language setting | Fallback only |
-| residue | 0 | case_162 and case_303 moved to `creative_compliance` (R35), so its count is 45 | — | — |
+| `creative_compliance` (pass 2) | 46 (v5 45) | Check the actual image, clip or copy against a signed note, handoff or clearance | **Creative check**, `video_segments` window | Yes (verdict) |
+| `audit_gate` (pass 2) | 10 (v5 12) | A source, routing or practice audit must pass before funding | Audit gate before allocation, from `ab_tests.assignment_method` + `held_fixed` (R33) | No |
+| `ab_readout_freeform` (pass 2) | 12 (v5 11) | Free-form experiment readout ("what did the comparison establish") | As `ab_readout` | Fallback only |
+| `language_ab` (pass 2) | 4 (v5 6) | Language arms (Telugu, Spanish) | `language_match`: copy language **and** audience language setting | Fallback only |
+| residue | 0 | case_162 and case_303 moved to `creative_compliance` (R35); 500/500 classified | — | — |
 
 Model-call estimate from this table: the creative check covers about 63 cases, but verdicts are cached per (media file, requirement), so far fewer calls. Writer calls run only for types marked "Writer" or with creative or test content. Every other type is fully deterministic with templates.
 
@@ -440,13 +440,18 @@ code/
 ├── README.md
 ├── docs/
 │   ├── architecture.md      # this file
-│   └── phase1_twin_ties.md  # generated by scripts/twin_ties.py
+│   ├── phase1_twin_ties.md  # generated by scripts/twin_ties.py
+│   ├── phase2_measurement_definitions.md  # generated by scripts/phase2_listings.py
+│   └── phase2_audit_text.md # generated by scripts/phase2_listings.py
 ├── scripts/
-│   └── twin_ties.py         # phase-1 report: twin-ad ties without a model
+│   ├── twin_ties.py         # phase-1 report: twin-ad ties without a model
+│   └── phase2_listings.py   # phase-2 listings: definitions + A/B audit text
 ├── agent/
 │   ├── loader.py            # SQLite + CSV + brief parsing
 │   ├── retrieval.py         # as_of-filtered tools incl. ab_tests, video segments, ads, peers
-│   ├── measurement.py       # measurement_definition / window gate → status
+│   ├── measurement.py       # measurement_definition / window gate → status, placeholder fallback
+│   ├── audit.py             # ab_tests audit text → flags (used by the audit_gate handler)
+│   ├── extract.py           # question-text extraction (reference delivery IDs, later rule terms)
 │   ├── metrics.py           # pooling (mixed rule), primary/secondary values, limit check
 │   ├── limits.py            # ad_limits selection (latest applicable row), dollar cap, reason → requirement + test terms
 │   ├── rules.py             # two-pass question taxonomy (§2.5) + rule extraction (regex)
@@ -477,7 +482,8 @@ code/
 └── tests/
     ├── test_samples.py      # 37-sample regression
     ├── test_pooling.py      # mixed settled/pending (case_58 pair)
-    ├── test_measurement.py  # gate no-misfire on samples + synthetic partial/unavailable rows
+    ├── test_measurement.py  # gate no-misfire on samples + synthetic rows + 537-request sweep (phase 2)
+    ├── test_audit.py        # audit-text flag counts (phase 2)
     ├── test_calculators.py
     ├── test_loader.py       # read-only DBs, requests, briefs (phase 1)
     ├── test_retrieval.py    # as_of cutoff + restatement sweep over all 537 requests (phase 1)
@@ -490,8 +496,8 @@ code/
 
 ## 6. Build order (no key needed until phase 7)
 
-1. **Schemas, loader, taxonomy.** *(done; `limits.py` from phase 2 was pulled in because selection must run before qualification)* Write `loader.py` and `retrieval.py` for all 9 tables with `as_of` filtering, and the two-pass classifier with `test_taxonomy.py` (500/500, no multi-match without precedence, R35). Parse creative requirements and test terms from `ad_limits.reason` and audit text from `ab_tests.assignment_method` (R33, R34).
-2. **Measurement gate and limits.** List the distinct `measurement_definition` and `ad_limits.reason` texts, build the keyword map, hand-check it on scored cases, and write `limits.py`.
+1. **Schemas, loader, taxonomy.** *(done; `limits.py` from phase 2 was pulled in because selection must run before qualification)* Write `loader.py` and `retrieval.py` for the 8 tables (+ `case_` from the CSV) with `as_of` filtering, and the two-pass classifier with `test_taxonomy.py` (500/500, no multi-match without precedence, R35). Parse creative requirements and test terms from `ad_limits.reason` and audit text from `ab_tests.assignment_method` (R33, R34).
+2. **Measurement gate and limits.** *(done)* List the distinct `measurement_definition` and `ad_limits.reason` texts, build the keyword map, hand-check it on scored cases, and write `limits.py`.
 3. **Metric engine.** Reproduce the case_01 numbers ($6 and $9 per order, 12% / 4% / 3.33% / pending), the case_12 net values (436 / 343 / 150) and the case_03 count (17). Add the pooling test on case_58.
 4. **Allocator.** Reproduce case_01 ($55 / $110 / $15), case_02 ($77 / $77 / $17), case_16 ($30 + $45 in `scope_93`, $89, $36 left) and case_26 ($25 + $50 in `scope_70`, $87, $0 left).
 5. **Calculators, facts packet, builders, templates.** Builder output must meet the sample-regression pass criteria on all 37 samples.
@@ -501,9 +507,9 @@ code/
 
 ## Implementation notes (phase 1)
 
-Where the code differs from, or adds to, v5. Tests: `python3 -m unittest discover -s code/tests -t code`.
+Where the code differs from, or adds to, v5. **Test command (the only one):** `cd code && python3 -m unittest discover -s tests -v`.
 
-- **8 SQLite files, not 9.** The ninth source-ID prefix (`case_`) comes from the request CSV.
+- **8 tables + `case_` from the CSV.** The dataset ships 8 SQLite files; the ninth source-ID prefix (`case_`) comes from the request CSV.
 - **Limits before qualification.** `limits.select_case_limits` runs first; the selected row supplies the cap, the no-fund block (21 pairs: $0 cap or capacity 0), the creative requirement and any test terms. Totals match v5: 424 pairs, 184 superseded, 116 reported after `as_of`, 68 effective after the deadline; no selected row is provisional or next-window.
 - **Taxonomy counts differ from the §2.5 table in six types** (500/500 still classified, no residue). `test_pricing` 21 (v5 15: seven free-form "signed quote / production note / timeline" questions are now test_pricing), `ab_readout` 18 (22), `audit_gate` 10 (12), `language_ab` 4 (6), `ab_readout_freeform` 12 (11), `creative_compliance` 46 (45). Template-sentence types (`test_pricing`, `block_quote`, `net_value_lead`) are pass 1. Every multi-match, including pass 1 + pass 2, needs an entry in `rules.PRECEDENCE` (3 entries, 23 cases); losing types stay on `Classification.facets`. The pinned counts live in `tests/test_taxonomy.py`.
 - **Sample questions are not in the taxonomy** (36 of 37 match no type; case_24 is creative_compliance). `classify` returns type `None` for them and `rules.handler_key` maps that to `rules.DEFAULT_HANDLER` (`"default"`): plain allocation with no type-specific calculators.
@@ -511,6 +517,14 @@ Where the code differs from, or adds to, v5. Tests: `python3 -m unittest discove
 - **Reference deliveries (benchmark_validity).** All 57 benchmark_validity questions, and no other scored or sample question, name exactly one `delivery_N` ("Use delivery_1963 as the reference extract"). `rules.extract_reference_delivery_ids` finds them; `retrieval.get_deliveries_by_id` / `get_reference_evidence` fetch them in any scope, with ad source, scope row and `reference_kind`. 40 are the client's own ads in an ineligible scope of the same case (`client`); 17 are peer ads in scopes with no case (`peer`); none is `archive`. A sweep of all 537 requests through peer and reference lookups hits no ambiguous same-date restatement.
 - **Cap text vs column.** Where a selected row's reason states a cap (4 rows over all 537 requests), it equals `max_spend_usd`; the column stays the only cap.
 - **Twin-ad ties (R32), `docs/phase1_twin_ties.md`:** 30 ties, one per case. The selected limit row decides **0**: both twins share the same requirement text and both are fundable. 18 placement-review ties have no limit rows; their requirement is in the question ("Placement approval requires the shipped creative to use …"). The ads catalog (CTA, copy, media count / type) breaks **25 of 30**: 9 fully verified from text, 16 broken but the survivor still needs a visual check, 5 need media inspection (case_101, 237, 257, 513, 614).
+- **B-case policy without a key (R32).** In the 16 B ties the catalog eliminates one twin but cannot confirm the survivor's visual detail. With `--llm off`: the **eliminated twin is never funded**, and the **catalog survivor is not funded until a visual check passes** (its budget stays unallocated, and the rationale says a visual check is pending). A cases fund the verified survivor; C cases fund neither twin. With a key, a passing creative-check verdict releases the B survivor.
+
+## Implementation notes (phase 2)
+
+- **Measurement gate, `agent/measurement.py`.** 4,571 outcome rows: 166 distinct definition texts (NULL on 4,049), 50 normalized phrases, 11 phrase rules + `blank`. Effects: `usable` (blank, plain, signed/reconciled, proxy counts: status unchanged), `pending` (review open, reconciliation pending), `partial_window` (final day incomplete / partial-day export), `unavailable` (dashboard placeholder, operational dashboard export, provisional rows, planning-deck attribution). An `unavailable` latest row falls back to the newest usable row with a count in `Result.superseded` reported on or before `as_of`, and the decision records the row and why. The two real fallbacks: case_323 (export 27 on 01-29 → signed 13 of 01-28) and case_164 (export 27 on 01-29 → signed 23 of 01-26; the signed 13 of 01-30 is after `as_of`). `Dashboard placeholder` rows sit on their own funnel event, so they never shadow an outcome row. `review_open` / `reconciliation_pending` rows already have NULL counts. Sweep of all 537 requests (client scopes, peers, references): no exceptions, 0 status changes on the 37 samples; pinned counts in `tests/test_measurement.py`. Listing and per-phrase hand-check: `docs/phase2_measurement_definitions.md`.
+- **Secondary window.** No brief states a window for a secondary metric (campaign_06's "seven-day activation window" is about the primary), and the samples include 3- and 4-day windows marked `confirmed`. The expected window therefore comes from the metric name (`seven_day_uninstall_rate` → 7) or an explicit argument; `partial_window` from `window_days` fires 0 times on the dataset.
+- **A/B audit text, `agent/audit.py`.** Keyword map to `clean_assignment`, `contaminated`, `cross_listed`, `repeat_panel`, `eligibility_after_randomization`, `cta_difference_reported` over `assignment_method` + `changed_element` + `held_fixed`. 210 arm rows in 98 comparisons: 86 clean, 4 contaminated (ab-test_52, 219, 541, 596), 8 with a handoff-reported CTA difference. A declared CTA test ("The CTA changed from X to Y") is the treatment, not a flag. No allocation logic yet. Listing: `docs/phase2_audit_text.md`.
+- **Question-text extraction, `agent/extract.py`.** `extract_reference_delivery_ids` moved here from `rules.py` (re-exported there for now). measurement, extract and audit join loader, retrieval and limits in the test that core modules never import `rules`.
 
 ## Open questions
 

@@ -20,6 +20,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+# Moved to agent.extract in phase 2; re-exported for existing callers.
+from .extract import extract_reference_delivery_ids  # noqa: F401
+
 # (type, pattern). Patterns are searched (not matched) unless anchored with ^.
 PASS1: list[tuple[str, str]] = [
     ("benchmark_validity", r"^A past campaign report looks stronger\b"),
@@ -136,19 +139,6 @@ def _resolve(types: tuple[str, ...]) -> tuple[str, str]:
         winner, why = PRECEDENCE[key]
         return winner, f"precedence: {why}"
     raise TaxonomyError(f"multi-match without precedence entry: {sorted(types)}")
-
-
-_DELIVERY_ID = re.compile(r"\bdelivery_\d+\b")
-
-
-def extract_reference_delivery_ids(question: str) -> list[str]:
-    """Delivery IDs named in the question text, in order, deduplicated.
-
-    In the scored set only benchmark_validity questions name one (57/57, one
-    ID each: "Use delivery_1963 as the reference extract"). Usable for any
-    type, so the core never needs the question type to find them.
-    """
-    return list(dict.fromkeys(_DELIVERY_ID.findall(question)))
 
 
 # Handler dispatch key. Only type-specific calculators, answer templates and

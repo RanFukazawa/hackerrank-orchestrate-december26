@@ -1,0 +1,391 @@
+"""Phase-2 listings: measurement definitions and A/B audit text.
+
+Writes (read-only over ``dataset/``):
+  code/docs/phase2_measurement_definitions.md
+  code/docs/phase2_audit_text.md
+
+Usage:  cd code && python3 scripts/phase2_listings.py
+"""
+from __future__ import annotations
+
+import re
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+
+CODE_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(CODE_DIR))
+
+from agent.audit import (AUDIT_COLUMNS, AUDIT_FLAGS, AUDIT_RULES,  # noqa: E402
+                         comparison_flags, is_clean, row_flags, text_flags)
+from agent.loader import Dataset, shared_dataset  # noqa: E402
+from agent.measurement import (PHRASE_RULES, BLANK_RULE,  # noqa: E402
+                               classify_definition, gate_case, gate_outcome_row, normalize)
+
+DOCS = CODE_DIR / "docs"
+
+
+def _md(text: str | None) -> str:
+    return (text or "").replace("|", "\\|")
+
+
+# ------------------------------------------------------------ measurement
+def sweep(ds: Dataset):
+    """Gate every request; return (decision counts, examples, fallbacks, sample changes,
+    secondary window counts)."""
+    counts: Counter = Counter()
+    examples: dict[str, list[dict]] = defaultdict(list)
+    fallbacks, sample_changes = [], []
+    windows: Counter = Counter()
+    samples = {r.case_id for r in ds.sample_requests}
+    for req in ds.sample_requests + ds.requests:
+        cg = gate_case(ds, req)
+        for d in cg.outcomes:
+            counts[(d.rule, d.status)] += 1
+            ex = {"case_id": req.case_id, "source": cg.sources[d.latest["report_id"]],
+                  "report_id": d.latest["report_id"], "count": d.latest["count"],
+                  "text": d.latest.get("measurement_definition"), "status": d.status,
+                  "norm": normalize(d.latest.get("measurement_definition")),
+                  "used": d.used["report_id"] if d.used else None, "fallback": d.fallback,
+                  "reason": d.reason}
+            examples[d.rule].append(ex)
+            if d.fallback:
+                fallbacks.append(ex)
+                u = d.used
+                examples[classify_definition(u.get("measurement_definition")).key].append({
+                    "case_id": req.case_id, "source": ex["source"], "report_id": u["report_id"],
+                    "count": u["count"], "text": u.get("measurement_definition"),
+                    "status": f"{d.status} (fallback for {d.latest['report_id']})",
+                    "norm": normalize(u.get("measurement_definition")), "used": None,
+                    "fallback": False, "reason": d.reason})
+            if req.case_id in samples and d.changed:
+                sample_changes.append(ex)
+        for s in cg.secondary:
+            counts[("secondary", s.status)] += 1
+            windows[(s.metric, s.row["window_days"], s.expected_window_days)] += 1
+            if req.case_id in samples and s.changed:
+                sample_changes.append({"case_id": req.case_id, "report_id": s.row["report_id"]})
+    return counts, examples, fallbacks, sample_changes, windows
+
+
+def pick_examples(exs: list[dict], k: int = 2) -> list[dict]:
+    """Up to k examples: fallbacks first, then distinct reports, then the same
+    report seen by another case."""
+    out, seen = [], set()
+    ordered = [e for e in exs if e["fallback"]] + exs
+    for e in ordered:                      # distinct reports
+        if len(out) >= k:
+            return out
+        if e["report_id"] not in {o["report_id"] for o in out}:
+            out.append(e); seen.add((e["case_id"], e["report_id"]))
+    for e in ordered:                      # same report, another case
+        if len(out) >= k:
+            break
+        if (e["case_id"], e["report_id"]) not in seen:
+            out.append(e); seen.add((e["case_id"], e["report_id"]))
+    return out
+
+
+def measurement_doc(ds: Dataset) -> str:
+    rows = ds.query("outcome_reports",
+                    "SELECT measurement_definition d, stage, event, count(*) n, "
+                    "sum(count IS NULL) nulls FROM outcome_reports GROUP BY 1, 2, 3")
+    by_text: Counter = Counter()
+    stages: dict[str | None, set] = defaultdict(set)
+    for r in rows:
+        by_text[r["d"]] += r["n"]
+        stages[r["d"]].add(f"{r['stage']}:{r['event']}")
+    total = sum(by_text.values())
+    texts = [t for t in by_text if t is not None]
+    norm_groups: dict[str, list[str]] = defaultdict(list)
+    for t in texts:
+        norm_groups[normalize(t)].append(t)
+
+    rule_rows, rule_texts, rule_norms = Counter(), Counter(), defaultdict(set)
+    for t, n in by_text.items():
+        k = classify_definition(t).key
+        rule_rows[k] += n
+        rule_texts[k] += t is not None
+        if t is not None:
+            rule_norms[k].add(normalize(t))
+
+    counts, examples, fallbacks, sample_changes, windows = sweep(ds)
+    L: list[str] = []
+    w = L.append
+    w("# Phase 2: measurement definitions and the measurement gate\n")
+    w("Generated by `code/scripts/phase2_listings.py` (read-only over `dataset/`). "
+      "Rules live in `code/agent/measurement.py`; tests in `code/tests/test_measurement.py`.\n")
+    w("## Summary\n")
+    w(f"- `outcome_reports`: **{total}** rows; **{len(texts)}** distinct non-NULL "
+      f"`measurement_definition` texts; NULL on **{by_text[None]}** rows (no empty strings).")
+    w(f"- Normalized phrases (dates → `<DATE>`, IDs → `ad_N`, other numbers → `N`, signed-review exclusion lists → `<LIST>`, brand prefix → `<BRAND>`): **{len(norm_groups)}**.")
+    w(f"- Phrase rules: {len(PHRASE_RULES)} plus `blank`; first match wins. Every text maps to exactly one rule.")
+    w(f"- Sweep over all {len(ds.sample_requests) + len(ds.requests)} requests "
+      "(client scopes, peer benchmarks and named reference deliveries, each at the case's `as_of`): "
+      "no exceptions; status changes on the 37 sample cases: "
+      f"**{len(sample_changes)}**; placeholder fallbacks: **{len(fallbacks)}**.\n")
+
+    w("## Effect map\n")
+    w("| rule | effect | rows | distinct texts | normalized phrases | note | pattern |")
+    w("|---|---|---|---|---|---|---|")
+    for rule in PHRASE_RULES + (BLANK_RULE,):
+        k = rule.key
+        w(f"| `{k}` | {rule.effect} | {rule_rows[k]} | {rule_texts[k]} | {len(rule_norms[k])} | "
+          f"{_md(rule.note)} | `{_md(rule.pattern)}` |")
+    w("\nEffects: **usable** leaves the status the row implies (NULL count → `pending`, else "
+      "`confirmed`); **pending** forces `pending`; **partial_window** gives `partial_window` "
+      "(a NULL count stays `pending`); **unavailable** gives `unavailable` unless "
+      "`Result.superseded` holds an earlier usable row with a count for the same "
+      "(delivery, event) reported on or before `as_of`, in which case the newest such row is "
+      "used and the decision records it.\n")
+    w("Where each rule's rows sit: `dashboard_placeholder` rows are funnel rows on their own "
+      "event (`dashboard_display_count`), so they never shadow an outcome row; the only "
+      "placeholder that is the latest row of a qualifying event is the "
+      "`operational_dashboard_export` on `confirmed_eligible_kit_request` (two deliveries). "
+      "`planning_attribution` rows are `planning_deck_credited_outcomes` funnel claims. "
+      "`review_open` and `reconciliation_pending` rows all have NULL counts and a `settles_on`, "
+      "so they were already pending; the gate only names the reason.\n")
+
+    w("## Sweep counts (decisions over all requests)\n")
+    w("A row seen by several cases is counted once per case.\n")
+    w("| rule | status | decisions |")
+    w("|---|---|---|")
+    for (k, st), n in sorted(counts.items()):
+        w(f"| `{k}` | {st} | {n} |")
+
+    w("\n## Placeholder fallbacks\n")
+    w("| case | latest (placeholder) | used | status | reason |")
+    w("|---|---|---|---|---|")
+    for e in fallbacks:
+        w(f"| {e['case_id']} | {e['report_id']} | {e['used']} | {e['status']} | {_md(e['reason'])} |")
+
+    w("\n## Secondary windows\n")
+    w("No campaign brief states a window for a secondary metric (the one brief window, "
+      "campaign_06's \"seven-day activation window\", is about the primary). The expected "
+      "window comes from the metric name (`seven_day_uninstall_rate` → 7) or an explicit "
+      "argument. No case mixes window lengths for one metric, and the samples include 3-day "
+      "(case_27) and 4-day (case_33, case_35) windows that the sample output marks "
+      "`confirmed`, so a campaign-wide \"longest window\" rule would misfire. "
+      f"`partial_window` from `window_days`: **{counts[('secondary', 'partial_window')]}** "
+      "decisions in the sweep. Metrics with a name-stated window:\n")
+    named = Counter()
+    for (metric, wd, exp), n in windows.items():
+        if exp is not None:
+            named[(metric, wd, exp)] += n
+    for (metric, wd, exp), n in sorted(named.items()):
+        w(f"- `{metric}`: window_days {wd}, expected {exp}: {n} decisions")
+
+    w("\n## Hand-check: examples per normalized phrase\n")
+    w("Real rows as gated for a case at its `as_of`, at least 2 per normalized phrase where "
+      "the data has them (distinct reports first, then the same report seen by another case). "
+      "`source` is how the case reaches the row: a client scope, a peer benchmark, or a "
+      "reference delivery named in the question.\n")
+    by_norm: dict[str, list[dict]] = defaultdict(list)
+    for exs in examples.values():
+        for e in exs:
+            by_norm[e["norm"]].append(e)
+    # Rows no case reaches at its as_of: used to pad a phrase to 2 examples.
+    scope_case = {r["scope_id"]: r["case_id"] for r in ds.query(
+        "case_scopes", "SELECT scope_id, case_id FROM case_scopes")}
+    case_of = {d["delivery_id"]: scope_case.get(d["scope_id"]) for d in ds.query(
+        "delivery_report", "SELECT delivery_id, scope_id FROM delivery_report")}
+    raw_by_norm: dict[str, list[dict]] = defaultdict(list)
+    for r in ds.query("outcome_reports", "SELECT * FROM outcome_reports "
+                      "WHERE measurement_definition IS NOT NULL ORDER BY report_id"):
+        d = gate_outcome_row(r, [], r["reported_on"])
+        raw_by_norm[normalize(r["measurement_definition"])].append({
+            "case_id": case_of.get(r["delivery_id"]) or "—", "source": "table only",
+            "report_id": r["report_id"], "count": r["count"],
+            "text": r["measurement_definition"],
+            "status": f"{d.status} at its own reported_on {r['reported_on']}",
+            "fallback": False, "used": None})
+    short = []
+    for rule in PHRASE_RULES + (BLANK_RULE,):
+        norms = ([""] if rule is BLANK_RULE else
+                 sorted((n for n, ts in norm_groups.items()
+                         if classify_definition(ts[0]).key == rule.key),
+                        key=lambda n: -sum(by_text[t] for t in norm_groups[n])))
+        w(f"### `{rule.key}` → {rule.effect}\n")
+        w("| phrase | case | source | report | count | status | text |")
+        w("|---|---|---|---|---|---|---|")
+        for i, norm in enumerate(norms, 1):
+            exs = pick_examples(by_norm.get(norm, []))
+            if len(exs) < 2:
+                short.append((rule.key, norm, len(exs), len(raw_by_norm.get(norm, []))))
+                have = {e["report_id"] for e in exs}
+                exs += [e for e in raw_by_norm.get(norm, [])
+                        if e["report_id"] not in have][:2 - len(exs)]
+            if not exs:
+                w(f"| {rule.key}.{i} | — | — | — | — | not reachable by any case at its as_of | "
+                  f"{_md(norm_groups[norm][0])} |")
+            for e in exs:
+                st = e["status"] + (f" (used {e['used']})" if e["fallback"] else "")
+                text = _md(e["text"]) if e["text"] is not None else "_NULL_"
+                w(f"| {rule.key}.{i} | {e['case_id']} | {e['source']} | {e['report_id']} | "
+                  f"{'NULL' if e['count'] is None else e['count']} | {st} | {text} |")
+        w("")
+    w(f"Phrases with fewer than 2 examples reachable from a case at its `as_of`: "
+      f"**{len(short)}** of {len(norm_groups) + 1}. Their tables above are padded with the "
+      "raw rows (`source` = table only, gated at the row's own `reported_on`); none of these "
+      "phrases has more rows in the table than shown.\n")
+    for k, norm, n, n_raw in short:
+        w(f"- `{k}`: {n} reachable, {n_raw} row(s) in the table: {_md(norm)}")
+    w("")
+
+    w("## Full listing: every distinct definition, grouped by normalized phrase\n")
+    w("Row counts per distinct text; `stage:event` shows where the text appears.\n")
+    for rule in PHRASE_RULES + (BLANK_RULE,):
+        if rule is BLANK_RULE:
+            w(f"### `blank` → usable\n\n- NULL: {by_text[None]} rows\n")
+            continue
+        groups = sorted(((n, ts) for n, ts in norm_groups.items()
+                         if classify_definition(ts[0]).key == rule.key),
+                        key=lambda x: -sum(by_text[t] for t in x[1]))
+        w(f"### `{rule.key}` → {rule.effect}\n")
+        for norm, ts in groups:
+            n_rows = sum(by_text[t] for t in ts)
+            ev = sorted(set().union(*(stages[t] for t in ts)))
+            ev_s = ", ".join(ev[:3]) + (f", … (+{len(ev) - 3})" if len(ev) > 3 else "")
+            w(f"- **{n_rows} rows, {len(ts)} text(s)**: {_md(norm)}  \n  _{ev_s}_")
+            if len(ts) > 1:
+                for t in sorted(ts, key=lambda t: (-by_text[t], t)):
+                    w(f"  - {by_text[t]} × {_md(t)}")
+        w("")
+    return "\n".join(L) + "\n"
+
+
+# ------------------------------------------------------------------ audit
+_Q = re.compile(r"“[^”]*”|\"[^\"]*\"")
+_BRAND_RAN = re.compile(r"This is the .+? (control|treatment) in [^.]+\.")
+_RAN = re.compile(r"The .+? (control|treatment) ran on .+? on <DATE>\.")
+_SENT = re.compile(r"(?<=[.;])\s+(?=[A-Z<])")
+
+
+def audit_norm(text: str) -> str:
+    t = _Q.sub("<Q>", " ".join(text.split()))
+    t = normalize(t)
+    t = re.sub(r"\b\S.{0,40}? ran this ad in [^.]+ on <DATE>", "<BRAND> ran this ad in <REGION> on <DATE>", t)
+    t = _BRAND_RAN.sub(r"This is the <BRAND> \1 in <REGION>.", t)
+    return _RAN.sub(r"The <BRAND> \1 ran on <PLACEMENT> on <DATE>.", t)
+
+
+def audit_doc(ds: Dataset) -> str:
+    rows = ds.query("ab_tests", "SELECT * FROM ab_tests ORDER BY comparison_id, arm_id, delivery_id")
+    cflags = comparison_flags(rows)
+    by_comp = defaultdict(list)
+    for r in rows:
+        by_comp[r["comparison_id"]].append(r)
+
+    # which cases reach each comparison (through a delivery in one of their scopes)
+    dlv = {r["delivery_id"]: r["scope_id"] for r in ds.query(
+        "delivery_report", "SELECT delivery_id, scope_id FROM delivery_report")}
+    scope_case = {r["scope_id"]: r["case_id"] for r in ds.query(
+        "case_scopes", "SELECT scope_id, case_id FROM case_scopes")}
+    comp_cases = defaultdict(set)
+    for r in rows:
+        c = scope_case.get(dlv.get(r["delivery_id"]))
+        if c:
+            comp_cases[r["comparison_id"]].add(c)
+
+    L: list[str] = []
+    w = L.append
+    w("# Phase 2: A/B audit text\n")
+    w("Generated by `code/scripts/phase2_listings.py`. Keyword map in `code/agent/audit.py`; "
+      "counts pinned in `code/tests/test_audit.py`. No allocation logic: the `audit_gate` "
+      "handler will read these flags later.\n")
+    w("## Summary\n")
+    w(f"- `ab_tests`: **{len(rows)}** arm rows in **{len(by_comp)}** comparisons "
+      f"({dict(Counter(len(v) for v in by_comp.values()))} rows per comparison).")
+    for col in AUDIT_COLUMNS:
+        raw = {r[col] for r in rows}
+        norm = {audit_norm(t) for t in raw}
+        w(f"- `{col}`: {len(raw)} distinct texts, {len(norm)} normalized.")
+    w("- Arm audiences: within every comparison, Arm A and Arm B quote the same audience "
+      "(0 mismatches), so audience text sets no flag.")
+    w("- Declared CTA tests (\"The CTA changed from X to Y\", 32 rows) never conflict with "
+      "`held_fixed` (no row lists \"CTA label\" as held fixed while changing it); they are the "
+      "treatment, not a flag.\n")
+
+    rc, cc = Counter(), Counter()
+    combos = Counter()
+    for r in rows:
+        f = row_flags(r)
+        combos[tuple(sorted(f))] += 1
+        rc.update(f)
+    for f in cflags.values():
+        cc.update(f)
+    w("## Flag counts\n")
+    w("| flag | arm rows | comparisons |")
+    w("|---|---|---|")
+    for f in AUDIT_FLAGS:
+        w(f"| `{f}` | {rc[f]} | {cc[f]} |")
+    w(f"| clean (only `clean_assignment`) | — | {sum(is_clean(f) for f in cflags.values())} |")
+    w(f"| no flag | {combos[()]} | {sum(1 for f in cflags.values() if not f)} |")
+    w("\nRow flag combinations:\n")
+    for k, n in combos.most_common():
+        w(f"- {n} × {', '.join(k) or '(none)'}")
+
+    w("\n## Keyword map\n")
+    w("| flag | phrase pattern | arm rows matched |")
+    w("|---|---|---|")
+    for f, p in AUDIT_RULES:
+        rx = re.compile(p, re.I)
+        n = sum(1 for r in rows if any(rx.search(" ".join((r[c] or "").split()))
+                                       for c in AUDIT_COLUMNS))
+        w(f"| `{f}` | `{_md(p)}` | {n} |")
+
+    w("\n## Comparisons that are not clean\n")
+    w("| comparison | flags | arms | cases reaching it |")
+    w("|---|---|---|---|")
+    for cid in sorted(cflags, key=lambda c: int(c.split("_")[1])):
+        f = cflags[cid]
+        if is_clean(f):
+            continue
+        arms = ", ".join(f"{r['arm_id']}/{r['delivery_id']}" for r in by_comp[cid])
+        cases = ", ".join(sorted(comp_cases[cid], key=lambda c: int(c.split("_")[1]))) or "—"
+        w(f"| {cid} | {', '.join(sorted(f))} | {arms} | {cases} |")
+
+    w("\n## Hand-check: examples per flag\n")
+    for flag in AUDIT_FLAGS:
+        w(f"### `{flag}`\n")
+        w("| comparison | arm | column | text |")
+        w("|---|---|---|---|")
+        shown, seen_norm = 0, set()
+        for r in rows:
+            for col in AUDIT_COLUMNS:
+                if flag in text_flags(r[col]) and audit_norm(r[col]) not in seen_norm:
+                    seen_norm.add(audit_norm(r[col]))
+                    w(f"| {r['comparison_id']} | {r['arm_id']} | {col} | {_md(r[col])} |")
+                    shown += 1
+            if shown >= 3:
+                break
+        w("")
+
+    w("## Distinct phrases per column\n")
+    w("Sentences after normalization (quoted text → `<Q>`, brand/region/placement/date "
+      "placeholders, numbers → `N`), with arm-row counts and the flags each sentence sets.\n")
+    for col in AUDIT_COLUMNS:
+        sents = Counter()
+        for r in rows:
+            for s in _SENT.split(audit_norm(r[col])):
+                sents[s] += 1
+        w(f"### `{col}` ({len(sents)} distinct sentences)\n")
+        w("| rows | flags | sentence |")
+        w("|---|---|---|")
+        for s, n in sents.most_common():
+            f = ", ".join(sorted(text_flags(s))) or "—"
+            w(f"| {n} | {f} | {_md(s)} |")
+        w("")
+    return "\n".join(L) + "\n"
+
+
+def main() -> None:
+    ds = shared_dataset()
+    (DOCS / "phase2_measurement_definitions.md").write_text(measurement_doc(ds), encoding="utf-8")
+    (DOCS / "phase2_audit_text.md").write_text(audit_doc(ds), encoding="utf-8")
+    print("wrote", DOCS / "phase2_measurement_definitions.md")
+    print("wrote", DOCS / "phase2_audit_text.md")
+
+
+if __name__ == "__main__":
+    main()

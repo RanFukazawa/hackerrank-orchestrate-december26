@@ -140,11 +140,19 @@ class DefaultHandlerTest(unittest.TestCase):
         self.assertEqual(set(HANDLER_KEYS), set(TYPES) | {DEFAULT_HANDLER})
 
     def test_core_modules_do_not_import_rules(self):
-        """loader, retrieval and limits must not see the question type."""
-        import agent.limits, agent.loader, agent.retrieval
-        for mod in (agent.loader, agent.retrieval, agent.limits):
+        """Core modules must not see the question type."""
+        import agent.audit, agent.extract, agent.limits, agent.loader, agent.measurement
+        import agent.retrieval
+        for mod in (agent.loader, agent.retrieval, agent.limits, agent.measurement,
+                    agent.extract, agent.audit):
             src = Path(mod.__file__).read_text(encoding="utf-8")
-            self.assertNotRegex(src, r"\bfrom \.rules\b|\bimport rules\b|\bclassify\(", mod.__name__)
+            self.assertNotRegex(src, r"\bfrom \.rules\b|\bimport rules\b|\bagent\.rules\b|"
+                                     r"\bclassify\(", mod.__name__)
+
+    def test_extract_reexported_from_rules(self):
+        import agent.extract, agent.rules
+        self.assertIs(agent.rules.extract_reference_delivery_ids,
+                      agent.extract.extract_reference_delivery_ids)
 
 
 if __name__ == "__main__":

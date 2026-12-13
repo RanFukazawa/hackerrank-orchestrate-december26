@@ -1,4 +1,4 @@
-"""Test package. Run from the repo root:  python3 -m unittest discover -s code/tests -t code -v"""
+"""Test package. Run:  cd code && python3 -m unittest discover -s tests -v"""
 import sys
 from pathlib import Path
 

@@ -7,7 +7,8 @@ from agent.retrieval import (get_ab_tests, get_ad_limit_rows, get_ads, get_case_
                              get_deliveries, get_deliveries_by_id, get_outcomes,
                              get_peer_benchmarks, get_reference_evidence, get_secondary,
                              get_video_segments, latest_by_key)
-from agent.rules import classify, extract_reference_delivery_ids
+from agent.extract import extract_reference_delivery_ids
+from agent.rules import classify
 
 PREFIX = {
     "case_scopes": "scope_", "delivery_report": "delivery_", "outcome_reports": "outcome-report_",
