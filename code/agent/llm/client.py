@@ -1,9 +1,10 @@
-"""Gemini client: structured JSON output, quota, rate limit, one 429 backoff.
+"""Gemini client: structured JSON output, quota, rate limit, one 429/503 backoff.
 
 Every request goes: daily counter ``reserve`` (refuses past the cap) -> rate
-limiter (RPM / TPM) -> HTTP -> on 429 one backoff and one retry (counted again,
-because a failed request still uses the RPD) -> on a second 429, give up with
-:class:`RateLimited`. No other automatic retries.
+limiter (RPM / TPM) -> HTTP -> on 429 (rate limit) or 503 (model overloaded)
+one backoff and one retry (counted again, because a failed request still uses
+the RPD) -> on a second 429/503, give up with :class:`RateLimited`. No other
+automatic retries.
 
 The key is read from the environment (``GEMINI_API_KEY``) or the repo-root
 ``.env`` and sent only in the ``x-goog-api-key`` header; it is never logged.
@@ -36,16 +37,22 @@ class LLMError(RuntimeError):
 
 
 class RateLimited(LLMError):
-    """Still 429 after the one backoff."""
+    """Still 429 or 503 after the one backoff."""
 
 
 class ResponseFormatError(LLMError):
     """The response was not JSON (the call is spent; its items are re-queued)."""
 
 
+RETRY_STATUSES: tuple[int, ...] = (429, 503)
+
+
 class _HTTP429(Exception):
-    def __init__(self, retry_after: float | None):
+    """A retryable HTTP status (429 rate limit, 503 overloaded)."""
+
+    def __init__(self, retry_after: float | None, status: int = 429):
         self.retry_after = retry_after
+        self.status = status
 
 
 def load_api_key(env_file: Path = config.REPO_ROOT / ".env") -> str | None:
@@ -146,7 +153,7 @@ def _response_json(payload: dict[str, Any]) -> tuple[Any, str]:
 
 
 class BaseClient:
-    """Quota, rate limit and the single 429 backoff, shared by real and fake."""
+    """Quota, rate limit and the single 429/503 backoff, shared by real and fake."""
 
     def __init__(self, model: str = config.MODEL_ID, quota: DailyQuota | None = None,
                  limiter: RateLimiter | None = None,
@@ -164,9 +171,10 @@ class BaseClient:
                  est_tokens: int = 0, media: bool = False, note: str = "") -> LLMResponse:
         body = request_body(parts, schema, system, media)
         t0 = time.monotonic()
-        spent = 0
+        spent, last_status = 0, None
         for attempt in (1, 2):
-            self.quota.reserve(self.model, stage, note if attempt == 1 else note + " (429 retry)")
+            self.quota.reserve(self.model, stage,
+                               note if attempt == 1 else f"{note} ({last_status} retry)")
             spent += 1
             self.requests_sent += 1
             self.limiter.wait(est_tokens)
@@ -175,8 +183,10 @@ class BaseClient:
                 break
             except _HTTP429 as e:
                 self.limiter.record(0)
+                last_status = e.status
                 if attempt == 2:
-                    raise RateLimited(f"{self.model}: 429 after one backoff ({stage})") from None
+                    raise RateLimited(f"{self.model}: {e.status} after one backoff "
+                                      f"({stage})") from None
                 self.sleep(e.retry_after if e.retry_after is not None else config.BACKOFF_429_S)
         usage = parse_usage(payload.get("usageMetadata"))
         self.limiter.record(usage["total_tokens"] or est_tokens)
@@ -224,8 +234,8 @@ class GeminiClient(BaseClient):
         headers = {"Content-Type": "application/json", "x-goog-api-key": self._key}
         status, resp_headers, raw = self.transport(
             self.url, headers, json.dumps(body).encode("utf-8"), config.HTTP_TIMEOUT_S)
-        if status == 429:
-            raise _HTTP429(_retry_after(resp_headers, raw))
+        if status in RETRY_STATUSES:
+            raise _HTTP429(_retry_after(resp_headers, raw), status)
         if status != 200:
             raise LLMError(f"{self.model}: HTTP {status}: {raw[:300].decode('utf-8', 'replace')}")
         return json.loads(raw)

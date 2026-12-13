@@ -3,9 +3,10 @@
     python3 code/scripts/package.py            # -> submission-stage/ and code.zip at the repo root
     python3 code/scripts/package.py --list     # print the file list only
 
-Archive paths keep the ``code/`` prefix, so the documented run command
-(``python3 code/main.py``) works when the archive is extracted next to the
-kickoff ``dataset/``.
+The solution files sit at the root of ``code.zip`` (SUBMISSION.md: "Put the
+solution files directly in code.zip"), without a ``code/`` prefix. The README
+says to extract them into a ``code/`` folder next to the kickoff ``dataset/``,
+which keeps the documented run command (``python3 code/main.py``) working.
 
 Included: ``code/traces/`` (one trace per scored case; SUBMISSION.md asks for
 the scored agent traces). ``tests/test_packaging.py`` scans every staged text
@@ -53,11 +54,12 @@ def excluded(rel: Path) -> bool:
 
 
 def staged_files(code_dir: Path = CODE_DIR) -> list[str]:
-    """Archive names (``code/...``) of every file that goes into code.zip."""
+    """Archive names (paths relative to ``code/``, no prefix) of every file that
+    goes into code.zip."""
     out = []
     for p in sorted(code_dir.rglob("*")):
         if p.is_file() and not excluded(p.relative_to(code_dir)):
-            out.append("code/" + p.relative_to(code_dir).as_posix())
+            out.append(p.relative_to(code_dir).as_posix())
     return out
 
 
@@ -72,12 +74,12 @@ def build_zip(out_zip: Path, code_dir: Path = CODE_DIR,
         for n in names:
             dst = stage_dir / n
             dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(code_dir / Path(n).relative_to("code"), dst)
+            shutil.copy2(code_dir / n, dst)
     if out_zip.exists():
         out_zip.unlink()
     with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as z:
         for n in names:
-            z.write(code_dir / Path(n).relative_to("code"), n)
+            z.write(code_dir / n, n)
     with zipfile.ZipFile(out_zip) as z:
         return z.namelist()
 

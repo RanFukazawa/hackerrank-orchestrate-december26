@@ -294,7 +294,8 @@ class InterpretationTable:
                  "gate effect. With `--interpret llm` the core keeps the regex reading of a "
                  "conflicting text until its item ID is listed in `code/docs/interpret_review.md` "
                  "(`prompt fixed` or `regex error`, never a per-case override); agreeing "
-                 "readings are used as they are.",
+                 "readings are used as they are. Reviewer findings on these conflicts: "
+                 "`code/evaluation/interpret_notes.md`.",
                  "", "| kind | texts | LLM readings | regex fallback | agree | disagree | conflicts |",
                  "|---|---|---|---|---|---|---|"]
         for k, s in st.items():

@@ -375,7 +375,7 @@ The inputs are free-text fields that don't depend on `as_of`, so each distinct t
 
 | Input (distinct texts) | Output schema (main fields) | Replaces (now baseline) |
 |---|---|---|
-| Question (329 distinct of 500) | **RequestSpec**: `type` (enum `TYPES` or `null`), `facets[]`, `sub_questions[{id, text, answer_kind: allocation / comparison / creative / count / yes_no / explanation}]`, `extra_rules[{kind, args, span}]` with `kind` ∈ `min_outcomes`, `reference_delivery`, `block_quote`, `per_ad_value`, `test_price`, `result_date`, `hold_for_test`, `leave_open_if`, `creative_requirement`, `other`; `ids_mentioned[]`. *v7 follow-up (`interpret_question/2`):* `leave_open_if` args `{field, op, value, effect, span}`, with `field` ∈ `qualifying_outcomes`, `primary.status`, `primary.value`, `secondary.status`, `secondary.value`, `spend_usd`, `op` ∈ `== != < <= > >=`, `effect` ∈ `exclude_pair`, `hold_all`, and `value` parsed from `span`; `test_price` args `{per_arm_usd, arms, fees_usd}`, each with its own span; `block_quote` is a flag only (no amount: the block price comes from the selected limit row's LimitReading). *v7 follow-up 2 (`interpret_question/3`, from the sentence listing in `code/docs/conditional_rules.md`):* `leave_open_if` `effect` ∈ `require` ("only if X": only pairs that meet X may be funded; the model never negates), `exclude_pair` ("unless X", "not if X"), `hold_all`; new args `subject_ad_id` (whose facts the condition reads) and `target` (ad ID or `"all"`, where the effect lands), both defaulting to each pair itself; "positive" / "negative" read as a comparison with 0. Conditions on a recommendation, a test or the answer's content are kind `other`, not `leave_open_if` | `rules.classify`, `extract.*` |
+| Question (329 distinct of 500) | **RequestSpec**: `type` (enum `TYPES` or `null`), `facets[]`, `sub_questions[{id, text, answer_kind: allocation / comparison / creative / count / yes_no / explanation}]`, `extra_rules[{kind, args, span}]` with `kind` ∈ `min_outcomes`, `reference_delivery`, `block_quote`, `per_ad_value`, `test_price`, `result_date`, `hold_for_test`, `leave_open_if`, `creative_requirement`, `other`; `ids_mentioned[]`. *v7 follow-up (`interpret_question/2`):* `leave_open_if` args `{field, op, value, effect, span}`, with `field` ∈ `qualifying_outcomes`, `primary.status`, `primary.value`, `secondary.status`, `secondary.value`, `spend_usd`, `op` ∈ `== != < <= > >=`, `effect` ∈ `exclude_pair`, `hold_all`, and `value` parsed from `span`; `test_price` args `{per_arm_usd, arms, fees_usd}`, each with its own span; `block_quote` is a flag only (no amount: the block price comes from the selected limit row's LimitReading). *v7 follow-up 2 (`interpret_question/3`, from the sentence listing in `code/docs/conditional_rules.md`):* `leave_open_if` `effect` ∈ `require` ("only if X": only pairs that meet X may be funded; the model never negates), `exclude_pair` ("unless X", "not if X"), `hold_all`; new args `subject_ad_id` (whose facts the condition reads) and `target` (ad ID or `"all"`, where the effect lands), both defaulting to each pair itself; "positive" / "negative" read as a comparison with 0. *`interpret_question/4`:* `max_options` `{n}` (a cap on how many options are funded) and `recommend_if` (`leave_open_if`'s condition args plus `target_ad_id`, the ad a recommendation is about; never changes the fill). Conditions on the answer's content are not rules | `rules.classify`, `extract.*` |
 | `ad_limits.reason` (263 distinct of 792) | **LimitReading**: `status_tags[]`, `creative_requirement {elements[], text_span}` or `null`, `test_terms {per_arm_usd, fees_usd, min_per_arm, daily_assignment, lag_days, result_rule, spans}` or `null`, `contribution_usd`, `block_quote_usd`, `cap_in_text_usd`, `no_capacity`, `notes[]` | `limits.parse_reason` |
 | `measurement_definition` (166 distinct non-null) | **DefinitionEffect**: `effect` ∈ `usable`, `pending`, `partial_window`, `unavailable`; `reason_span` | `measurement` phrase map |
 | A/B audit text: `assignment_method` + `changed_element` + `held_fixed` (205 distinct of 210 arm rows) | **AuditReading**: `flags[]` (audit vocabulary), `clean` (bool), `changed_element` (one phrase), `evidence_spans[]` | `audit.py` |
@@ -427,7 +427,7 @@ The inputs are free-text fields that don't depend on `as_of`, so each distinct t
 1. **Hard rules: correct or reject.**
    - Reject: an ineligible scope, a non-campaign or peer ad, a primary not `confirmed`, `meets_limit` not true, net ≤ 0 (`net_value`), a non-fundable limit row, a creative requirement without a `present: yes` verdict, or an unknown ID.
    - Correct: clamp the amount to min(ad cap, scope room, budget left); floor to whole dollars; recompute `unallocated_budget_usd` (never taken from the plan); recompute test cost, `available_for_test_usd`, `fits_budget` and `fits_deadline` with the calculators.
-2. **Reference fill.** The verifier always computes the v5 reference fill (rank by objective, R32 tie order, greedy). If the corrected plan differs, each difference must cite a `rule_ref` to a validated `extra_rule` whose kind the verifier can check (`verifier.CHECKABLE_KINDS`): `min_outcomes`; `hold_for_test`; `block_quote` (whole blocks: each qualifying pair whose selected limit row states `block_quote_usd` books exactly that block or nothing); `leave_open_if` (the condition is evaluated on the subject's facts, i.e. each qualifying pair itself or `subject_ad_id`'s pairs, qualifying or not; the effect applies to `target`, i.e. each pair, an ad, or `"all"`. `require` keeps only the targets where the condition holds, and an unknown fact does not hold. `exclude_pair` drops the targets where it holds, and an unknown fact leaves them in. `hold_all` holds the whole budget if it holds. A subject whose pairs disagree is refused unless `scope_id` narrows it); `test_price` (**not a hold**, §2.1 and R29: cost = per_arm × arms + fees, with arms = 2 if not stated, refused if a selected limit row prices the test differently; the fill is unchanged, and `VerifiedPlan.test_inputs` carries `estimated_cost_usd`, `available_for_test_usd` = budget − rollout and `test_shortfall_usd` for `comparisons_json`, phase 6). `reference_delivery` is evidence, not an allocation rule. If the check passes, the deviation is accepted. Otherwise the reference allocation is used and the part is marked `overridden`.
+2. **Reference fill.** The verifier always computes the v5 reference fill (rank by objective, R32 tie order, greedy). If the corrected plan differs, each difference must cite a `rule_ref` to a validated `extra_rule` whose kind the verifier can check (`verifier.CHECKABLE_KINDS`): `min_outcomes`; `hold_for_test`; `block_quote` (whole blocks: each qualifying pair whose selected limit row states `block_quote_usd` books exactly that block or nothing); `leave_open_if` (the condition is evaluated on the subject's facts, i.e. each qualifying pair itself or `subject_ad_id`'s pairs, qualifying or not; the effect applies to `target`, i.e. each pair, an ad, or `"all"`. `require` keeps only the targets where the condition holds, and an unknown fact does not hold. `exclude_pair` drops the targets where it holds, and an unknown fact leaves them in. `hold_all` holds the whole budget if it holds. A subject whose pairs disagree is refused unless `scope_id` narrows it); `max_options` (keep the first n qualifying pairs in rank order that no other rule excluded; exclude the rest; the smallest n wins); `recommend_if` (no change to the fill: the condition on the subject's facts, by default `target_ad_id`'s own, goes to `VerifiedPlan.recommend_inputs` `{holds, subject, target}` for phase 6's `creative_recommendations` / `comparisons_json`); `test_price` (**not a hold**, §2.1 and R29: cost = per_arm × arms + fees, with arms = 2 if not stated, refused if a selected limit row prices the test differently; the fill is unchanged, and `VerifiedPlan.test_inputs` carries `estimated_cost_usd`, `available_for_test_usd` = budget − rollout and `test_shortfall_usd` for `comparisons_json`, phase 6). `reference_delivery` is evidence, not an allocation rule. If the check passes, the deviation is accepted. Otherwise the reference allocation is used and the part is marked `overridden`.
 3. **One revision round.** The corrections go back to the planner (the revision call in `oneshot`, the `submit_plan` result in `tools`), which may resubmit once, and only when there was a correction. After that, the verifier's corrected plan is final.
 4. **Trace:** every correction is recorded as `{part, kind: corrected / rejected / overridden / accepted_deviation, before, after, rule}`. The evaluator reports plan-vs-reference agreement and correction counts per type.
 
@@ -474,7 +474,7 @@ flowchart TD
     SMP --> EV["Evaluator: checks + judge + comparison report"]
 ```
 
-**Client path** (`agent/llm/client.py`), for every request: per-item cache lookup → daily counter `reserve()` (persistent, `code/runs/llm_quota.json`, per model, reset at midnight America/Los_Angeles; refuses past `DAILY_CAP` = 18) → RPM/TPM sliding-window limiter → HTTP with the key in the `x-goog-api-key` header → on 429, **one** backoff (`retryDelay` or 30 s) and one retry, which is counted again → a second 429 stops the stage. No other automatic retries. Pinned settings: model `gemini-3.8-flash`, temperature 0, thinking level low, JSON output against a `responseSchema`, low media resolution for the VLM.
+**Client path** (`agent/llm/client.py`), for every request: per-item cache lookup → daily counter `reserve()` (persistent, `code/runs/llm_quota.json`, per model, reset at midnight America/Los_Angeles; refuses past `DAILY_CAP` = 18) → RPM/TPM sliding-window limiter → HTTP with the key in the `x-goog-api-key` header → on 429 (rate limit) or 503 (model overloaded), **one** backoff (`retryDelay` or 30 s) and one retry, which is counted again → a second 429/503 stops the stage. No other automatic retries. Pinned settings: model `gemini-3.8-flash`, temperature 0, thinking level low, JSON output against a `responseSchema`, low media resolution for the VLM.
 
 **Which stages call the model:**
 
@@ -607,11 +607,11 @@ Reported per case and as totals (target: 37 of 37 before the Gemini layer is bui
 ## 5. Proposed `code/` layout
 
 ```text
-code/
+code/                        # = the root of code.zip (no code/ prefix); extracted into <repo>/code/ next to dataset/
 ├── main.py                  # entry point: python3 code/main.py [--llm off|interpret] [--interpret llm|regex] [--dry-run] [--resume] [--stage ...] [--max-calls N] [--cases ...] [--list-models]
-├── requirements.txt
+├── requirements.txt         # standard library only (nothing to install)
 ├── .env.example             # GEMINI_API_KEY=  (real .env never zipped)
-├── README.md
+├── README.md                # setup, extraction into code/, run commands (phase 7 adds evaluator, comparisons, costs)
 ├── docs/
 │   ├── architecture.md      # this file
 │   ├── phase1_twin_ties.md  # generated by scripts/twin_ties.py
@@ -622,7 +622,7 @@ code/
 ├── scripts/
 │   ├── twin_ties.py         # phase-1 report: twin-ad ties without a model
 │   ├── phase2_listings.py   # phase-2 listings: definitions + A/B audit text
-│   └── package.py           # v7: stage + zip code.zip (includes traces/; excludes runs/, caches, .env, keys)
+│   └── package.py           # v7: stage + zip code.zip, files at the archive root (includes traces/; excludes runs/, caches, .env, keys)
 ├── agent/
 │   ├── loader.py            # SQLite + CSV + brief parsing
 │   ├── retrieval.py         # as_of-filtered tools incl. ab_tests, video segments, ads, peers
@@ -656,7 +656,7 @@ code/
 │   ├── writer.py            # output.csv (UTF-8, LF, compact JSON)
 │   └── llm/                 # phase 5 (R45)
 │       ├── config.py        # pinned model, temperature 0, low thinking, 5 RPM / 250k TPM / 20 RPD, cap 18, targets
-│       ├── client.py        # Gemini client (x-goog-api-key, JSON schema output, one 429 backoff) + FakeClient
+│       ├── client.py        # Gemini client (x-goog-api-key, JSON schema output, one 429/503 backoff) + FakeClient
 │       ├── quota.py         # persistent daily counter (code/runs/llm_quota.json, midnight Pacific) + RPM/TPM limiter
 │       ├── cache.py         # per-item disk cache by (model, prompt version, item hash); stores the usage share
 │       ├── batching.py      # packer, stage runner (re-queue to the next batch, fallback, stop at cap, --resume queue)
@@ -673,6 +673,7 @@ code/
 │   ├── applied_rules.py     # v7: question rules applied in the scored run → applied_rules.md
 │   ├── applied_rules.md     # generated: item ID, kind, span, args, change vs reference fill and vs --llm off
 │   ├── interpret_conflicts.md  # generated: regex vs LLM readings, conflicts
+│   ├── interpret_notes.md   # hand-written reviewer findings on the conflicts (not review rows)
 │   ├── evaluation.md        # generated
 │   ├── comparison.md        # generated (v6)
 │   └── usage_report.md      # generated
@@ -699,7 +700,7 @@ code/
     ├── test_vision.py       # grouping, opaque labels, wrong-file rejection, narrowing, token measurement, provider rule, slot window (phase 5)
     ├── test_rule_kinds.py   # question schema v3 + verifier: leave_open_if require/exclude_pair/hold_all with subject/target, test_price (no hold, test_inputs), block_quote from the limit row (v7)
     ├── test_readings.py     # review file, agree/reviewed/regex choice, gate effects, frozen VLM input, 270/37 on LLM readings (v7)
-    └── test_packaging.py    # code.zip contents listed from a temp build; traces included, runs/ excluded; leak scan of every staged text file (v7)
+    └── test_packaging.py    # code.zip contents listed from a temp build: files at the root, traces included, runs/ excluded; leak scan of every staged text file (v7)
 ```
 
 `handlers/` (one module per question type) is dropped in v6: the planner decides what each case needs, and type-specific numbers come from calculators it calls.
@@ -857,6 +858,15 @@ Tests 231 → 262.
 3. **Applied-rules report.** `--llm interpret` (full run) writes `code/evaluation/applied_rules.md`: each applied or refused question rule with its item ID, kind, span, args, and the change vs the reference fill and vs `--llm off`.
 4. **Packaging.** `code/traces/` is in code.zip again; `code/runs/` stays out. `test_packaging` scans every staged text file for absolute paths, the home-directory username and key-like strings.
 5. **Completeness across stages.** `main.py --llm interpret --stage X` now writes outputs only when every stage's cache is complete (`batching.pending_items`, no call). Before this, a run of one stage could write `output.csv` while another stage still had uncached items.
+
+## Implementation notes (phase 5 follow-up 3, v7)
+
+1. **max_options** `{n, span}`: a checkable kind, applied after the other exclusions. It keeps the first n qualifying pairs in rank order and excludes the rest; `rules_applied` records `kept` and `excluded`. In the D sentences only "Book at most one complete block" needs it, alongside `block_quote` (`conditional_rules.md`). Open finding: in all 10 of those cases rank order keeps the smaller block, while the larger block projects more whole outcomes by the question's own formula.
+2. **recommend_if**: the condition args of `leave_open_if` plus `target_ad_id`. `VerifiedPlan.recommend_inputs` (and the trace) gets `{rule, holds, subject, target, field, op, value}`; the fill never changes. `RECORD_ONLY_KINDS` = `test_price`, `recommend_if`.
+3. **Prompt `interpret_question/4`** with both kinds; no scored wording.
+4. **Client:** HTTP 503 gets the 429 treatment (one backoff, one retry, both counted; a second 503 raises `RateLimited` and stops the stage).
+5. **Packaging:** the code.zip files sit at the archive root (SUBMISSION.md). `code/README.md` says to extract them into `code/` next to `dataset/`. Added `README.md`, `requirements.txt` (standard library only) and `.env.example`.
+6. **Limit conflicts:** the regex reading is right in all 5. These are written up as findings in `code/evaluation/interpret_notes.md`, not as review rows, so the regex reading stays in use.
 
 ## Open questions
 

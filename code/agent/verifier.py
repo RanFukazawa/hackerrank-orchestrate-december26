@@ -39,6 +39,18 @@ kind                args                                         effect
                                                                  limit rows' test terms,
                                                                  compared with budget -
                                                                  rollout (``test_inputs``)
+``max_options``     ``{"n"}``                                    keep the first n
+                                                                 qualifying pairs in rank
+                                                                 order not excluded by
+                                                                 another rule; exclude the
+                                                                 rest (smallest n wins)
+``recommend_if``    ``{"field", "op", "value",                   no change to the fill:
+                    "target_ad_id", "subject_ad_id"?,            the condition on the
+                    "scope_id"?}``                               subject's facts (default
+                                                                 the target) goes to
+                                                                 ``recommend_inputs``
+                                                                 {holds, subject, target}
+                                                                 for phase 6
 ==================  ===========================================  ==========================
 
 ``leave_open_if`` fields come from :data:`FACT_FIELDS`, operators from
@@ -91,7 +103,9 @@ from .limits import whole_dollars
 Row = dict[str, Any]
 
 CHECKABLE_KINDS: tuple[str, ...] = ("min_outcomes", "hold_for_test", "block_quote",
-                                    "leave_open_if", "test_price")
+                                    "leave_open_if", "test_price", "max_options", "recommend_if")
+# kinds the verifier evaluates and records, but that never change the fill
+RECORD_ONLY_KINDS: tuple[str, ...] = ("test_price", "recommend_if")
 # leave_open_if vocabulary (also the interpretation schema's enums)
 FACT_FIELDS: tuple[str, ...] = ("qualifying_outcomes", "primary.status", "primary.value",
                                 "secondary.status", "secondary.value", "spend_usd")
@@ -113,6 +127,7 @@ class VerifiedPlan:
     rules_applied: list[dict[str, Any]] = field(default_factory=list)
     rules_refused: list[dict[str, Any]] = field(default_factory=list)
     test_inputs: list[dict[str, Any]] = field(default_factory=list)   # test_shortfall inputs
+    recommend_inputs: list[dict[str, Any]] = field(default_factory=list)  # recommend_if results
 
     @property
     def matches_reference(self) -> bool:
@@ -127,7 +142,7 @@ class VerifiedPlan:
                 "justified_fill": self.justified.allocations,
                 "rules_applied": self.rules_applied, "rules_refused": self.rules_refused,
                 "corrections": self.corrections, "final": self.allocations,
-                "test_inputs": self.test_inputs,
+                "test_inputs": self.test_inputs, "recommend_inputs": self.recommend_inputs,
                 "unallocated_budget_usd": self.unallocated,
                 "matches_reference": self.matches_reference}
 
@@ -150,7 +165,7 @@ def _rule_effects(ctx: CaseAllocation, rule_ids: list[str]
     """Check each cited rule. Returns (exclusions, holds, fixed, applied, refused)."""
     rules = {r.get("id"): r for r in getattr(ctx, "extra_rules", []) or []}
     exclusions, holds, fixed = set(), {}, {}
-    applied, refused = [], []
+    applied, refused, caps = [], [], []
     for rid in dict.fromkeys(rule_ids):
         rule = rules.get(rid)
         if rule is None:
@@ -204,6 +219,19 @@ def _rule_effects(ctx: CaseAllocation, rule_ids: list[str]
                             "unknown": [list(p) for p in res["unknown"]],
                             "excluded": [list(p) for p in res["excluded"]],
                             "held_all": res["hold_all"]})
+        elif kind == "max_options":
+            n = args.get("n")
+            if isinstance(n, bool) or not isinstance(n, (int, float)) or n < 1 or n != int(n):
+                refused.append({"rule": rid, "kind": kind, "why": f"n {n!r} is not a whole "
+                                                                   "number >= 1"})
+                continue
+            caps.append((rid, int(n)))          # applied last, after the other exclusions
+        elif kind == "recommend_if":
+            res = _recommend(ctx, args)
+            if "why" in res:
+                refused.append({"rule": rid, "kind": kind, "why": res["why"]})
+                continue
+            applied.append({"rule": rid, "kind": kind, **res})
         elif kind == "test_price":
             # Not a hold (§2.1, R29): the test cost is compared with budget - rollout
             # after the fill (test_inputs), never subtracted from it.
@@ -212,7 +240,38 @@ def _rule_effects(ctx: CaseAllocation, rule_ids: list[str]
                 refused.append({"rule": rid, "kind": kind, "why": res["why"]})
                 continue
             applied.append({"rule": rid, "kind": kind, **res})
+    if caps:
+        # max_options: keep the first n qualifying pairs in rank order that no other
+        # rule excluded; the smallest n wins when several are cited
+        n = min(c[1] for c in caps)
+        open_pairs = [d.pair for d in ctx.order if d.pair not in exclusions]
+        kept, dropped = open_pairs[:n], open_pairs[n:]
+        exclusions.update(dropped)
+        for rid, k in caps:
+            applied.append({"rule": rid, "kind": "max_options", "n": k, "n_used": n,
+                            "kept": [list(p) for p in kept],
+                            "excluded": [list(p) for p in dropped]})
     return exclusions, holds, fixed, applied, refused
+
+
+def _recommend(ctx: CaseAllocation, args: Mapping[str, Any]) -> dict[str, Any]:
+    """recommend_if: the condition on ``subject_ad_id``'s facts (default: the
+    ``target_ad_id`` itself). Never changes the fill; phase 6 reads it."""
+    c = _parse_condition(args)
+    if "why" in c:
+        return c
+    target = args.get("target_ad_id")
+    if not target:
+        return {"why": "recommend_if needs target_ad_id (the ad the recommendation is about)"}
+    if not any(d.ad_id == target for d in ctx.decisions):
+        return {"why": f"target {target!r} is not an ad of this case"}
+    subject = args.get("subject_ad_id") or target
+    sh = _subject_holds(ctx, c, subject, args.get("scope_id"))
+    if "why" in sh:
+        return sh
+    return {"holds": sh["holds"], "subject": subject, "target": target, "field": c["field"],
+            "op": c["op"], "value": c["value"], "met": [list(p) for p in sh["met"]],
+            "unknown": [list(p) for p in sh["unknown"]]}
 
 
 def _num(x: Any) -> float | None:
@@ -238,22 +297,13 @@ _OPS = {"==": lambda a, b: a == b, "!=": lambda a, b: a != b, "<": lambda a, b: 
         "<=": lambda a, b: a <= b, ">": lambda a, b: a > b, ">=": lambda a, b: a >= b}
 
 
-def _condition(ctx: CaseAllocation, args: Mapping[str, Any]) -> dict[str, Any]:
-    """Evaluate a leave_open_if condition. ``{"why"}`` when the rule is malformed.
-
-    Without ``subject_ad_id`` each qualifying pair (of ``target``, if given) is
-    its own subject. With ``subject_ad_id`` the condition is read once, on that
-    ad's facts (any of its pairs, qualifying or not; ``scope_id`` narrows them),
-    and the effect lands on ``target``: an ad ID, ``"all"``, or by default the
-    subject's own pairs. Returns ``met`` / ``unknown`` subject pairs, the target
-    pairs, and ``excluded`` / ``hold_all`` for the effect."""
-    f, op, effect = args.get("field"), args.get("op"), args.get("effect")
+def _parse_condition(args: Mapping[str, Any]) -> dict[str, Any]:
+    """field / op / value of a leave_open_if or recommend_if condition, or {"why"}."""
+    f, op = args.get("field"), args.get("op")
     if f not in FACT_FIELDS:
         return {"why": f"field {f!r} is not one of {FACT_FIELDS}"}
     if op not in CONDITION_OPS:
         return {"why": f"operator {op!r} is not one of {CONDITION_OPS}"}
-    if effect not in LEAVE_OPEN_EFFECTS:
-        return {"why": f"effect {effect!r} is not one of {LEAVE_OPEN_EFFECTS}"}
     if f in STATUS_FIELDS:
         if op not in ("==", "!="):
             return {"why": f"a status field takes == or !=, not {op}"}
@@ -264,6 +314,46 @@ def _condition(ctx: CaseAllocation, args: Mapping[str, Any]) -> dict[str, Any]:
         value = _num(args.get("value"))
         if value is None:
             return {"why": f"value {args.get('value')!r} is not a number"}
+    return {"field": f, "op": op, "value": value}
+
+
+def _subject_holds(ctx: CaseAllocation, cond: Mapping[str, Any], subject: str,
+                   scope: str | None) -> dict[str, Any]:
+    """The condition read once on ``subject``'s facts (any of its pairs,
+    qualifying or not; ``scope`` narrows them): {holds: True / False / None
+    (unknown), pairs, met, unknown}, or {"why"}."""
+    subj = [d for d in ctx.decisions if d.ad_id == subject and (not scope or d.scope_id == scope)]
+    if not subj:
+        return {"why": f"subject {subject!r} has no pair in this case"}
+    res = {}
+    for d in subj:
+        fact = pair_fact(d, cond["field"])
+        res[d.pair] = None if fact is None else bool(_OPS[cond["op"]](fact, cond["value"]))
+    known = {v for v in res.values() if v is not None}
+    if len(known) > 1:
+        return {"why": f"the condition differs across the subject's pairs {sorted(res)}; "
+                       "give scope_id"}
+    return {"holds": None if None in res.values() else known.pop(), "pairs": list(res),
+            "met": [p for p, v in res.items() if v is True],
+            "unknown": [p for p, v in res.items() if v is None]}
+
+
+def _condition(ctx: CaseAllocation, args: Mapping[str, Any]) -> dict[str, Any]:
+    """Evaluate a leave_open_if condition. ``{"why"}`` when the rule is malformed.
+
+    Without ``subject_ad_id`` each qualifying pair (of ``target``, if given) is
+    its own subject. With ``subject_ad_id`` the condition is read once, on that
+    ad's facts (any of its pairs, qualifying or not; ``scope_id`` narrows them),
+    and the effect lands on ``target``: an ad ID, ``"all"``, or by default the
+    subject's own pairs. Returns ``met`` / ``unknown`` subject pairs, the target
+    pairs, and ``excluded`` / ``hold_all`` for the effect."""
+    effect = args.get("effect")
+    c = _parse_condition(args)
+    if "why" in c:
+        return c
+    if effect not in LEAVE_OPEN_EFFECTS:
+        return {"why": f"effect {effect!r} is not one of {LEAVE_OPEN_EFFECTS}"}
+    f, op, value = c["field"], c["op"], c["value"]
     subject, target = args.get("subject_ad_id"), args.get("target")
     scope = args.get("scope_id")
     legacy_ad = args.get("ad_id")            # schema v2: restricts each-pair mode to one ad
@@ -302,15 +392,10 @@ def _condition(ctx: CaseAllocation, args: Mapping[str, Any]) -> dict[str, Any]:
         return {**out, "met": met, "unknown": unknown, "targets": list(res),
                 "excluded": excluded, "hold_all": effect == "hold_all" and bool(met)}
 
-    subj = [d for d in ctx.decisions if d.ad_id == subject and (not scope or d.scope_id == scope)]
-    if not subj:
-        return {"why": f"subject {subject!r} has no pair in this case"}
-    res = {d.pair: holds(d) for d in subj}
-    known = {v for v in res.values() if v is not None}
-    if len(known) > 1:
-        return {"why": f"the condition differs across the subject's pairs {sorted(res)}; "
-                       "give scope_id"}
-    cond = None if None in res.values() else known.pop()
+    sh = _subject_holds(ctx, c, subject, scope)
+    if "why" in sh:
+        return sh
+    cond, res = sh["holds"], dict.fromkeys(sh["pairs"])
     if effect == "hold_all" and target not in (None, "", "all"):
         return {"why": "hold_all holds the whole budget; target must be empty or 'all'"}
     tps = target_pairs([d.pair for d in ctx.order if d.pair in res])
@@ -322,8 +407,7 @@ def _condition(ctx: CaseAllocation, args: Mapping[str, Any]) -> dict[str, Any]:
         excluded = tps if cond is True else []
     else:
         excluded = []
-    return {**out, "met": [p for p, v in res.items() if v is True],
-            "unknown": [p for p, v in res.items() if v is None], "targets": tps,
+    return {**out, "met": sh["met"], "unknown": sh["unknown"], "targets": tps,
             "condition_holds": cond, "excluded": excluded,
             "hold_all": effect == "hold_all" and cond is True}
 
@@ -472,7 +556,10 @@ def verify(plan: Mapping[str, Any], case_context: CaseAllocation) -> VerifiedPla
 
     total = sum(a["amount"] for a in final)
     return VerifiedPlan(final, money(ctx.budget - total), reference, justified, corrections,
-                        applied, refused, test_inputs(ctx.budget, total, applied))
+                        applied, refused, test_inputs(ctx.budget, total, applied),
+                        [{"rule": a["rule"], **{k: a[k] for k in ("holds", "subject", "target",
+                                                                   "field", "op", "value")}}
+                         for a in applied if a["kind"] == "recommend_if"])
 
 
 def test_inputs(budget: float | int, rollout: float | int,

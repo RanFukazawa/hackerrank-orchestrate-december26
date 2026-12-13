@@ -38,7 +38,7 @@ KINDS: tuple[str, ...] = ("question", "limit", "definition", "audit")
 
 RULE_KINDS: tuple[str, ...] = ("min_outcomes", "reference_delivery", "block_quote", "per_ad_value",
                                "test_price", "result_date", "hold_for_test", "leave_open_if",
-                               "creative_requirement", "other")
+                               "max_options", "recommend_if", "creative_requirement", "other")
 ANSWER_KINDS: tuple[str, ...] = ("allocation", "comparison", "creative", "count", "yes_no",
                                  "explanation")
 MEDIA_KINDS: tuple[str, ...] = ("text_only", "image", "gallery", "video")
@@ -89,6 +89,10 @@ READING_SCHEMAS: dict[str, dict] = {
                 "effect": _nullable(S, enum=list(LEAVE_OPEN_EFFECTS)),
                 "span": _nullable(S),
                 "subject_ad_id": _nullable(S), "target": _nullable(S),
+                # recommend_if: the ad the recommendation is about
+                "target_ad_id": _nullable(S),
+                # max_options: at most n options funded
+                "n": _nullable(I),
                 # test_price: per-arm media price, number of arms, one-time fees
                 "per_arm_usd": _nullable(N), "arms": _nullable(I), "fees_usd": _nullable(N),
                 "per_arm_usd_span": _nullable(S), "arms_span": _nullable(S),
@@ -244,6 +248,20 @@ def validate_question(r: Any, text: str) -> list[str]:
                 e.append(f"extra_rules[{i}].args.target: hold_all takes no target ad")
         if kind == "test_price":
             check_test_price(e, f"extra_rules[{i}].args", args, span, text)
+        if kind == "max_options":
+            n = args.get("n")
+            if n is None:
+                e.append(f"extra_rules[{i}]: max_options rule without args.n")
+            elif not isinstance(n, int) or isinstance(n, bool) or n < 1:
+                e.append(f"extra_rules[{i}].args.n {n!r} is not a whole number >= 1")
+            else:
+                check_number(e, f"extra_rules[{i}].args.n", n, span, text)
+        if kind == "recommend_if":
+            check_condition(e, f"extra_rules[{i}].args", args, text, need_effect=False)
+            if not args.get("target_ad_id"):
+                e.append(f"extra_rules[{i}]: recommend_if rule without args.target_ad_id")
+            for a in ("target_ad_id", "subject_ad_id"):
+                check_id(e, f"extra_rules[{i}].args.{a}", args.get(a), span, text)
     for x in r.get("ids_mentioned") or []:
         if x not in ids_in(text):
             e.append(f"ids_mentioned {x!r} is not in the question")
@@ -255,15 +273,16 @@ _STATUS_WORDS = {"partial_window": "partial"}
 _ZERO_WORDS = ("positive", "negative")
 
 
-def check_condition(errors: list[str], where: str, args: dict, text: str) -> None:
-    """leave_open_if: field / op / effect from the vocabularies; the value parses
-    from args.span, which is verbatim in the question."""
+def check_condition(errors: list[str], where: str, args: dict, text: str,
+                    need_effect: bool = True) -> None:
+    """leave_open_if / recommend_if: field / op (/ effect for leave_open_if) from
+    the vocabularies; the value parses from args.span, verbatim in the question."""
     f, op, eff, span = args.get("field"), args.get("op"), args.get("effect"), args.get("span")
     if f not in FACT_FIELDS:
         errors.append(f"{where}.field {f!r} is not one of {list(FACT_FIELDS)}")
     if op not in CONDITION_OPS:
         errors.append(f"{where}.op {op!r} is not one of {list(CONDITION_OPS)}")
-    if eff not in LEAVE_OPEN_EFFECTS:
+    if need_effect and eff not in LEAVE_OPEN_EFFECTS:
         errors.append(f"{where}.effect {eff!r} is not one of {list(LEAVE_OPEN_EFFECTS)}")
     check_span(errors, f"{where}.span", span, text)
     if not span:

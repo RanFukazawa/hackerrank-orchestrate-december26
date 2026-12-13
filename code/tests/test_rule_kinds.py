@@ -17,7 +17,8 @@ Q = ("Commit the last $150 today. Fund the follow-up only if the current cohort 
      "confirmed count of zero. A useful comparison requires at least $24 of media per arm "
      "plus a one-time $6 setup fee across two arms. Book whole blocks only. Fund ad_7 only "
      "if ad_4 has no pending count. Keep the money unspent unless some option has positive "
-     "net value.")
+     "net value. Fund no more than two options. Suggest a new hook for ad_7 only if its "
+     "confirmed count is below 5.")
 
 
 def reading(*rules):
@@ -43,12 +44,18 @@ def test_price(**over):
             "per arm", "args": args}
 
 
-class SchemaV3Test(unittest.TestCase):
+class SchemaV4Test(unittest.TestCase):
     def test_version_and_vocabulary(self):
-        self.assertEqual(load_prompt("interpret_question")[0], "interpret_question/3")
+        self.assertEqual(load_prompt("interpret_question")[0], "interpret_question/4")
         self.assertEqual(layer.VERIFIER_RULE_KINDS, CHECKABLE_KINDS)
         self.assertEqual(set(CHECKABLE_KINDS), {"min_outcomes", "hold_for_test", "block_quote",
-                                                "leave_open_if", "test_price"})
+                                                "leave_open_if", "test_price", "max_options",
+                                                "recommend_if"})
+        self.assertIn("max_options", text := load_prompt("interpret_question")[1])
+        self.assertIn("recommend_if", text)
+        self.assertIn("target_ad_id", args := READING_SCHEMAS["question"]["properties"][
+            "extra_rules"]["items"]["properties"]["args"]["properties"])
+        self.assertIn("n", args)
         args = READING_SCHEMAS["question"]["properties"]["extra_rules"]["items"]["properties"][
             "args"]["properties"]
         self.assertEqual(args["field"]["enum"], list(FACT_FIELDS))
@@ -97,6 +104,21 @@ class SchemaV3Test(unittest.TestCase):
         self.assertEqual(validate("question", reading(pos), Q), [])
         self.assertTrue(validate("question", reading(
             {**pos, "args": {**pos["args"], "value": "5"}}), Q))
+
+    def test_max_options_and_recommend_if_validation(self):
+        mo = {"kind": "max_options", "span": "Fund no more than two options", "args": {"n": 2}}
+        self.assertEqual(validate("question", reading(mo), Q), [])
+        for bad in ({"n": 3}, {"n": None}, {"n": 0}):
+            self.assertTrue(validate("question", reading({**mo, "args": bad}), Q), bad)
+        ri = {"kind": "recommend_if", "span": "Suggest a new hook for ad_7 only if its "
+              "confirmed count is below 5", "args": {
+                  "field": "qualifying_outcomes", "op": "<", "value": "5",
+                  "span": "its confirmed count is below 5", "target_ad_id": "ad_7"}}
+        self.assertEqual(validate("question", reading(ri), Q), [])
+        for bad in ({"target_ad_id": None}, {"target_ad_id": "ad_9"}, {"value": "4"},
+                    {"subject_ad_id": "ad_4"}, {"field": "ctr"}):
+            rr = {**ri, "args": {**ri["args"], **bad}}
+            self.assertTrue(validate("question", reading(rr), Q), bad)
 
     def test_test_price_validation(self):
         self.assertEqual(validate("question", reading(test_price()), Q), [])
@@ -272,6 +294,78 @@ class VerifierKindsTest(unittest.TestCase):
             vp = self.run_rules({"kind": "leave_open_if", "args": args})
             self.assertEqual(vp.as_set(), self.ref, args)
             self.assertEqual(len(vp.rules_refused), 1, args)
+
+    # -- max_options
+    def test_max_options_keeps_first_n_in_rank_order(self):
+        vp = self.run_rules({"kind": "max_options", "args": {"n": 2}})
+        a = vp.rules_applied[0]
+        self.assertEqual((a["kept"], a["excluded"]), ([["ad_1", "s1"], ["ad_2", "s2"]],
+                                                      [["ad_3", "s3"]]))
+        self.assertEqual(vp.as_set(), {("ad_1", "s1", 60), ("ad_2", "s2", 70)})
+        self.assertEqual(vp.unallocated, 20)
+        vp = self.run_rules({"kind": "max_options", "args": {"n": 1}})
+        self.assertEqual(vp.as_set(), {("ad_1", "s1", 60)})
+        vp = self.run_rules({"kind": "max_options", "args": {"n": 5}})      # no-op
+        self.assertEqual(vp.as_set(), self.ref)
+
+    def test_max_options_after_other_exclusions(self):
+        # min_outcomes drops ad_2 first; the cap then keeps ad_1 and ad_3
+        vp = self.run_rules({"kind": "min_outcomes", "args": {"min_outcomes": 10}},
+                            {"kind": "max_options", "args": {"n": 2}})
+        self.assertEqual(vp.rules_applied[1]["kept"], [["ad_1", "s1"], ["ad_3", "s3"]])
+        self.assertEqual(vp.as_set(), {("ad_1", "s1", 60), ("ad_3", "s3", 90)})
+        # two caps: the smaller wins
+        vp = self.run_rules({"kind": "max_options", "args": {"n": 2}},
+                            {"kind": "max_options", "args": {"n": 1}})
+        self.assertEqual({a["n_used"] for a in vp.rules_applied}, {1})
+        self.assertEqual(vp.as_set(), {("ad_1", "s1", 60)})
+
+    def test_max_options_with_block_quote(self):
+        # whole blocks plus "one booking only": the first pair in rank order is kept
+        vp = self.run_rules({"kind": "block_quote", "args": {}},
+                            {"kind": "max_options", "args": {"n": 2}})
+        self.assertEqual(vp.as_set(), {("ad_1", "s1", 60), ("ad_2", "s2", 50)})
+
+    def test_max_options_malformed_refused(self):
+        for n in (0, -1, 1.5, "two", None, True):
+            vp = self.run_rules({"kind": "max_options", "args": {"n": n}})
+            self.assertEqual((vp.as_set(), len(vp.rules_refused)), (self.ref, 1), n)
+
+    # -- recommend_if: recorded, never changes the fill
+    def test_recommend_if_records_and_keeps_fill(self):
+        vp = self.run_rules({"kind": "recommend_if", "args": {
+            "field": "qualifying_outcomes", "op": "==", "value": "0", "target_ad_id": "ad_2"}})
+        self.assertEqual(vp.as_set(), self.ref)
+        self.assertEqual(vp.recommend_inputs, [{
+            "rule": "r0", "holds": False, "subject": "ad_2", "target": "ad_2",
+            "field": "qualifying_outcomes", "op": "==", "value": 0.0}])
+        self.assertEqual(vp.trace()["recommend_inputs"], vp.recommend_inputs)
+        self.assertFalse([c for c in vp.corrections if c["kind"] != "accepted_deviation"])
+        vp = self.run_rules({"kind": "recommend_if", "args": {
+            "field": "qualifying_outcomes", "op": "<", "value": "5", "target_ad_id": "ad_2"}})
+        self.assertTrue(vp.recommend_inputs[0]["holds"])
+
+    def test_recommend_if_subject_differs_and_unknown(self):
+        self.d.append(decision(pair("ad_4", "s4", p_status="pending"), self.req))
+        vp = self.run_rules({"kind": "recommend_if", "args": {
+            "field": "qualifying_outcomes", "op": "==", "value": "0", "subject_ad_id": "ad_4",
+            "target_ad_id": "ad_1"}})
+        r = vp.recommend_inputs[0]
+        self.assertEqual((r["holds"], r["subject"], r["target"]), (None, "ad_4", "ad_1"))
+        self.assertEqual(vp.rules_applied[0]["unknown"], [["ad_4", "s4"]])
+        # a non-qualifying target is fine: the recommendation is about the ad, not funding
+        vp = self.run_rules({"kind": "recommend_if", "args": {
+            "field": "primary.status", "op": "==", "value": "pending", "target_ad_id": "ad_4"}})
+        self.assertTrue(vp.recommend_inputs[0]["holds"])
+        self.assertEqual(vp.as_set(), self.ref)
+
+    def test_recommend_if_malformed_refused(self):
+        for args in ({"field": "qualifying_outcomes", "op": "==", "value": "0"},
+                     {"field": "qualifying_outcomes", "op": "==", "value": "0",
+                      "target_ad_id": "ad_9"},
+                     {"field": "ctr", "op": "==", "value": "0", "target_ad_id": "ad_1"}):
+            vp = self.run_rules({"kind": "recommend_if", "args": args})
+            self.assertEqual((vp.recommend_inputs, len(vp.rules_refused)), ([], 1), args)
 
     # -- test_price: validated and costed, never a hold (§2.1, R29)
     def test_test_price_is_not_a_hold(self):

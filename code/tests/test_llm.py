@@ -16,7 +16,7 @@ from agent.llm import config
 from agent.llm.batching import (Item, Outcome, StageSpec, pack, pending_items, plan_stage,
                                  run_stage)
 from agent.llm.cache import ItemCache, cache_key
-from agent.llm.client import (FakeClient, GeminiClient, RateLimited, ResponseFormatError,
+from agent.llm.client import (FakeClient, GeminiClient, LLMError, RateLimited, ResponseFormatError,
                               load_api_key)
 from agent.llm.ledger import UsageLedger
 from agent.llm.plan import PlannedStage, day_plan
@@ -170,6 +170,24 @@ class ClientTest(TmpMixin, unittest.TestCase):
         self.assertEqual(len(self.transport.calls), 2)          # no third try
         self.assertEqual(self.sleeps, [config.BACKOFF_429_S])
         self.assertEqual(self.quota.used("gemini-3.8-flash"), 2)
+
+    def test_503_is_retried_like_429(self):
+        err = {"error": {"code": 503, "status": "UNAVAILABLE"}}
+        c = self.client([(503, err), (200, ok_payload({"x": 1}))])
+        r = c.generate("st", [{"text": "hi"}], {})
+        self.assertEqual((r.data, r.requests), ({"x": 1}, 2))
+        self.assertEqual(self.sleeps, [config.BACKOFF_429_S])
+        self.assertEqual(self.quota.used("gemini-3.8-flash"), 2)       # both counted
+        c = self.client([(503, err), (503, err), (200, ok_payload({}))])
+        with self.assertRaises(RateLimited) as cm:
+            c.generate("st", [{"text": "hi"}], {})
+        self.assertIn("503 after one backoff", str(cm.exception))
+        self.assertEqual(len(self.transport.calls), 2)
+        # other errors are still not retried
+        c = self.client([(500, {}), (200, ok_payload({}))])
+        with self.assertRaises(LLMError):
+            c.generate("st", [{"text": "hi"}], {})
+        self.assertEqual(len(self.transport.calls), 1)
 
     def test_cap_refuses_before_sending(self):
         c = self.client([(200, ok_payload({}))], cap=0)

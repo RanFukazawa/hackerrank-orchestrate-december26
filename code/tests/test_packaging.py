@@ -20,9 +20,9 @@ _spec.loader.exec_module(package)
 class PackagingTest(unittest.TestCase):
     def check(self, names):
         for n in names:
-            self.assertTrue(n.startswith("code/"), n)
+            self.assertFalse(n.startswith(("code/", "/")), n)    # files at the archive root
             parts = n.split("/")
-            self.assertNotEqual(parts[1], "runs", n)
+            self.assertNotEqual(parts[0], "runs", n)
             self.assertNotIn("__pycache__", parts, n)
             self.assertFalse(n.endswith((".pyc", ".zip", ".pem", ".key")), n)
             self.assertNotEqual(parts[-1], ".env", n)
@@ -43,12 +43,11 @@ class PackagingTest(unittest.TestCase):
             names = package.build_zip(out, root, stage_dir=Path(d) / "submission-stage")
             self.check(names)
             self.assertEqual(sorted(names), sorted(
-                ["code/main.py", "code/agent/x.py", "code/.env.example", "code/docs/a.md",
-                 "code/agent/llm/prompts/vision.md", "code/evaluation/traces/kept.json",
-                 "code/traces/case_1.json"]))
-            staged = sorted("code/" + p.relative_to(Path(d) / "submission-stage" / "code")
-                            .as_posix() for p in (Path(d) / "submission-stage").rglob("*")
-                            if p.is_file())
+                ["main.py", "agent/x.py", ".env.example", "docs/a.md",
+                 "agent/llm/prompts/vision.md", "evaluation/traces/kept.json",
+                 "traces/case_1.json"]))
+            staged = sorted(p.relative_to(Path(d) / "submission-stage").as_posix()
+                            for p in (Path(d) / "submission-stage").rglob("*") if p.is_file())
             self.assertEqual(staged, sorted(names))
 
     def test_real_code_dir(self):
@@ -59,13 +58,14 @@ class PackagingTest(unittest.TestCase):
                 self.assertEqual(sorted(z.namelist()), sorted(names))
         self.check(names)
         self.assertEqual(names, package.staged_files())
-        for must in ("code/main.py", "code/agent/pipeline.py", "code/agent/readings.py",
-                     "code/agent/llm/prompts/interpret_question.md",
-                     "code/docs/architecture.md", "code/docs/interpret_review.md",
-                     "code/evaluation/regression.py", "code/scripts/package.py",
-                     "code/docs/conditional_rules.md", "code/evaluation/applied_rules.py"):
+        for must in ("main.py", "README.md", "requirements.txt", ".env.example",
+                     "agent/pipeline.py", "agent/readings.py",
+                     "agent/llm/prompts/interpret_question.md",
+                     "docs/architecture.md", "docs/interpret_review.md",
+                     "evaluation/regression.py", "scripts/package.py",
+                     "docs/conditional_rules.md", "evaluation/applied_rules.py"):
             self.assertIn(must, names)
-        traces = [n for n in names if n.startswith("code/traces/")]
+        traces = [n for n in names if n.startswith("traces/")]
         if (CODE_DIR / "traces").is_dir():
             self.assertEqual(len(traces), len(list((CODE_DIR / "traces").glob("*.json"))))
 
@@ -103,7 +103,7 @@ class LeakScanTest(unittest.TestCase):
                "gh" + "p_" + "A" * 36, "hello " + user + " here"]
         for b in bad:
             self.assertTrue(leaks(b, user), b)
-        for ok in ("code/traces/case_1.json", "python3 code/main.py", "x-goog-api-key",
+        for ok in ("traces/case_1.json", "python3 code/main.py", "x-goog-api-key",
                    "GEMINI_API_KEY=", "media/ad_12/clip.mp4", "risk-adjusted"):
             self.assertEqual(leaks(ok, user), [], ok)
 
@@ -111,7 +111,7 @@ class LeakScanTest(unittest.TestCase):
         username = Path.home().name
         found = {}
         for n in package.staged_files():
-            path = CODE_DIR / Path(n).relative_to("code")
+            path = CODE_DIR / n
             try:
                 text = path.read_text(encoding="utf-8")
             except UnicodeDecodeError:
@@ -120,7 +120,7 @@ class LeakScanTest(unittest.TestCase):
             if hits:
                 found[n] = sorted(set(hits))[:3]
         self.assertEqual(found, {})
-        self.assertTrue(any(n.startswith("code/traces/") for n in package.staged_files())
+        self.assertTrue(any(n.startswith("traces/") for n in package.staged_files())
                         or not (CODE_DIR / "traces").is_dir())
 
 

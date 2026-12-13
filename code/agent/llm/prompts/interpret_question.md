@@ -1,4 +1,4 @@
-PROMPT_VERSION: interpret_question/3
+PROMPT_VERSION: interpret_question/4
 You read marketing budget requests. Each item is one request question. Return a RequestSpec for each.
 
 Fields:
@@ -21,7 +21,9 @@ Fields:
     - args.subject_ad_id: the ad whose facts the condition is about, only if the text names a different ad from the one being funded, or one ad for the whole request; else null (each pair is checked on its own facts);
     - args.target: the ad the effect applies to, or "all" for every ad; null means the same pairs as the subject;
     - args.span: the verbatim clause the value comes from (the value must be readable from it).
-    Use leave_open_if only for conditions on funding. A condition on what to recommend, test, compare or say, an outcome definition ("count an order if ..."), and "even if" wording are not leave_open_if: use other for the first and no rule for the others. If a funding condition cannot be written this way, use kind other.
+    Use leave_open_if only for conditions on funding. A condition on whether to recommend something about an ad is recommend_if. A condition on what to say, an outcome definition ("count an order if ..."), and "even if" wording are not rules. If a funding condition cannot be written this way, use kind other.
+  - max_options: the text caps how many options (ads or bookings) may be funded in total, e.g. "fund no more than two of them". args.n = that number, readable from the span. A limit on how often a single option is bought, or on partial bookings, is not max_options (see block_quote).
+  - recommend_if: a recommendation about an ad (a follow-up test, a creative change, a comparison) is to be made only if a condition on the evidence holds. Same args as leave_open_if for the condition (field, op, value, span; never negated), without effect or target; args.target_ad_id = the ad the recommendation is about (required, written in the text); args.subject_ad_id = the ad whose facts the condition reads, only if it differs from target_ad_id (else null). It never changes what is funded. A recommendation whose condition is not a comparison on one fact, or that names no ad, is not a rule.
   - creative_requirement: the shipped creative must show or say something; args.element is the verbatim requirement.
   - other: any other funding condition; args.condition verbatim.
   span is the verbatim clause the rule comes from. Leave unused args null.
