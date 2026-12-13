@@ -34,9 +34,15 @@ class Requirement:
     source_id: str               # limit_id, or the request's case_id
     text: str
     sentences: tuple[str, ...]
+    # Slot length from the regex-extracted requirement ("maximum 4-second ...").
+    # Not part of the requirement's text hash, so the VLM cache key is unchanged.
+    max_video_seconds: int | None = None
 
     def as_json(self) -> dict[str, Any]:
-        return {"source": self.source, "source_id": self.source_id, "text": self.text}
+        out = {"source": self.source, "source_id": self.source_id, "text": self.text}
+        if self.max_video_seconds is not None:
+            out["max_video_seconds"] = self.max_video_seconds
+        return out
 
 
 @dataclass
@@ -69,7 +75,8 @@ def pair_requirements(case_id: str, question: str, sel: LimitSelection | None
     out: list[Requirement] = []
     cr = sel.creative_requirement if (sel is not None and sel.selected) else None
     if cr:
-        out.append(Requirement("ad_limits", sel.limit_id, cr["text"], tuple(cr["sentences"])))
+        out.append(Requirement("ad_limits", sel.limit_id, cr["text"], tuple(cr["sentences"]),
+                               cr.get("max_video_seconds")))
     for sentence in extract_creative_requirements(question):
         out.append(Requirement("question", case_id, sentence, (sentence,)))
     return out

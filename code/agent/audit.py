@@ -92,11 +92,10 @@ def text_flags(text: str | None) -> frozenset[str]:
 
 
 def row_flags(row: Row) -> frozenset[str]:
-    """Flags from all three audit columns of one arm row."""
-    out: set[str] = set()
-    for col in AUDIT_COLUMNS:
-        out |= text_flags(row.get(col))
-    return frozenset(out)
+    """Flags from all three audit columns of one arm row, from the reading
+    the core uses (``readings.current()``: regex, or the accepted LLM reading)."""
+    from . import readings
+    return readings.current().audit_flags(row)
 
 
 def comparison_flags(rows: Iterable[Row]) -> dict[str, frozenset[str]]:

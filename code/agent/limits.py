@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Any, Sequence
 
+from . import readings
 from .loader import Dataset, Request
 from .retrieval import Result, get_ad_limit_rows, get_case_scopes
 
@@ -294,6 +295,14 @@ class LimitSelection:
         ``selected`` is final (select_limit sets it before returning)."""
         return parse_reason(self.selected["reason"]) if self.selected else {}
 
+    @cached_property
+    def reading(self) -> dict[str, Any]:
+        """The reading the core uses for this row's numbers and gate
+        (``readings.current()``: regex, or the accepted LLM reading). Its
+        ``creative_requirement`` is always the regex one (see ``parsed``)."""
+        return (readings.current().limit(self.selected["reason"], self.parsed)
+                if self.selected else {})
+
     @property
     def fundable(self) -> bool:
         """False when the selected row blocks funding ($0 cap, capacity 0, no capacity text)."""
@@ -301,7 +310,7 @@ class LimitSelection:
             return True
         if self.cap_usd == 0 or self.remaining_capacity == 0:
             return False
-        return not self.parsed.get("no_capacity", False)
+        return not self.reading.get("no_capacity", False)
 
     @property
     def block_reason(self) -> str | None:
@@ -315,11 +324,18 @@ class LimitSelection:
 
     @property
     def creative_requirement(self) -> dict[str, Any] | None:
+        """Always the regex-extracted requirement: it is the VLM input and its
+        cache key, so an LLM limit reading never changes it."""
         return self.parsed.get("creative_requirement")
 
     @property
     def test_terms(self) -> dict[str, Any] | None:
-        return self.parsed.get("test_terms")
+        return self.reading.get("test_terms")
+
+    @property
+    def block_quote_usd(self) -> float | int | None:
+        """Whole-block price stated by the selected row (signed block / finance terms)."""
+        return self.reading.get("block_quote_usd")
 
     def summary(self) -> dict[str, Any]:
         return {

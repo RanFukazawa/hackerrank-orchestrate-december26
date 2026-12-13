@@ -33,7 +33,7 @@ class HardcodingGuardTest(unittest.TestCase):
         or read the taxonomy's pattern tables (architecture §2.6.5)."""
         for name in ("allocator", "verifier", "creative", "creative_baseline", "builders",
                      "writer", "pipeline", "vision", "llm/client", "llm/batching", "llm/quota",
-                     "llm/cache", "llm/ledger", "llm/plan", "interpret/layer"):
+                     "llm/cache", "llm/ledger", "llm/plan", "interpret/layer", "readings"):
             src = (AGENT_DIR / f"{name}.py").read_text(encoding="utf-8")
             self.assertNotRegex(src, r"(?m)^\s*from\s+\.?rules\b|^\s*import\s+.*\brules\b|"
                                      r"from\s+\.\s+import\s+.*\brules\b", name)

@@ -44,7 +44,7 @@ MEASURED_FILE = RUNS_DIR / "llm_measured.json"    # tokens per image / per video
 
 # -- batching -------------------------------------------------------------------
 BATCH_INPUT_TOKENS = 60_000               # packer target per call (estimated input)
-BATCH_OUTPUT_TOKENS = 28_000              # packer target per call (estimated output)
+BATCH_OUTPUT_TOKENS = 16_000              # packer target per call (estimated output; half the 32,768 cap, thinking included)
 BATCH_MEDIA_BYTES = 14_000_000            # raw media per call (inline, base64 adds 1/3)
 MAX_ATTEMPTS = 2                          # first try + one try in a later batch
 

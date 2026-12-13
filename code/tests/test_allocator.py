@@ -121,6 +121,30 @@ class RankTest(unittest.TestCase):
         self.assertEqual([x.tie_broken_by for x in order],
                          [None, "verdict", "qualifying_count", "ad_number"])
 
+    def test_exact_ratios_not_rounded_values(self):
+        req = request()
+        # $1000 / 300 = $3.333...; $33.30 / 10 = $3.33. Both round to $3.33, so a
+        # rounded comparison would call it a tie and put ad_1 first on its count.
+        a = decision(pair("ad_1", "s1", spend=1000, outcomes=300), req)
+        b = decision(pair("ad_2", "s1", spend=33.3, outcomes=10), req)
+        self.assertEqual((a.metrics.primary.value, b.metrics.primary.value), (3.33, 3.33))
+        order = rank([a, b], "cost_per_outcome")
+        self.assertEqual([x.ad_id for x in order], ["ad_2", "ad_1"])
+        self.assertEqual([x.tie_broken_by for x in order], [None, None])
+        self.assertEqual(order[0].rank_value, -3.33)            # display value unchanged
+        from fractions import Fraction
+        self.assertEqual(order[0].rank_exact, -Fraction(333, 100))
+        self.assertEqual(order[1].rank_exact, -Fraction(10, 3))
+        # max outcomes: 100 x 1 / 3 vs 100 x 2 / 6 are an exact tie
+        req = request("max_confirmed_outcomes")
+        c = decision(pair("ad_3", "s1", spend=3, outcomes=1, objective="max_confirmed_outcomes"),
+                     req)
+        d = decision(pair("ad_4", "s1", spend=6, outcomes=2, objective="max_confirmed_outcomes"),
+                     req)
+        order = rank([c, d], "max_confirmed_outcomes")
+        self.assertEqual([x.ad_id for x in order], ["ad_4", "ad_3"])
+        self.assertEqual(order[1].tie_broken_by, "qualifying_count")
+
     def test_non_qualifying_not_ranked(self):
         req = request()
         bad = decision(pair("ad_1", "s1", s_value=50, meets=False), req)

@@ -47,7 +47,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from .allocator import allocate_case
-from .creative import NO, UNCLEAR, VERDICTS, CreativeVerdict, Requirement
+from .creative import NO, UNCLEAR, VERDICTS, YES, CreativeVerdict, Requirement
 from .creative_baseline import BaselineCreativeProvider
 from .llm import config
 from .llm.batching import Item, Outcome, StageSpec
@@ -63,6 +63,16 @@ SOURCES = ("media", "copy", "cta")
 EST_OUT_PER_REQ = 120
 MAX_CREATIVES_PER_CALL = 10
 _TS = re.compile(r"^\d{1,2}:\d{2}\s*[-–]\s*\d{1,2}:\d{2}$")
+SLOT_NOT_CONFIRMED = "slot window not confirmed"
+
+
+def timestamp_end_s(ts: str | None) -> int | None:
+    """End second of a "mm:ss-mm:ss" timestamp; None if absent or malformed."""
+    if not ts or not _TS.match(str(ts).strip()):
+        return None
+    end = re.split(r"\s*[-–]\s*", str(ts).strip())[1]
+    mm, ss = end.split(":")
+    return int(mm) * 60 + int(ss)
 MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
         ".mp4": "video/mp4", ".mov": "video/quicktime"}
 
@@ -386,6 +396,16 @@ class VisionCreativeProvider:
                                    b.pending, self.name,
                                    f"conflict: VLM says no from {v['source']}, the catalog "
                                    f"check on {v['source']} passed; left unclear for review")
+        slot = requirement.max_video_seconds
+        if v["present"] == YES and slot is not None:
+            end = timestamp_end_s(v.get("timestamp"))
+            vlm_check["slot_max_s"], vlm_check["timestamp_end_s"] = slot, end
+            if end is None or end > slot:
+                why = ("no timestamp" if end is None
+                       else f"the timestamp ends at {end}s, after the {slot}s slot")
+                return CreativeVerdict(ad.get("ad_id"), requirement, UNCLEAR,
+                                       b.checks + [vlm_check], b.pending, self.name,
+                                       f"{SLOT_NOT_CONFIRMED}: VLM yes but {why}")
         return CreativeVerdict(ad.get("ad_id"), requirement, v["present"],
                                b.checks + [vlm_check], [] if v["present"] != UNCLEAR else b.pending,
                                self.name, f"VLM: {v['evidence']}"[:300])

@@ -1,4 +1,4 @@
-PROMPT_VERSION: interpret_question/1
+PROMPT_VERSION: interpret_question/2
 You read marketing budget requests. Each item is one request question. Return a RequestSpec for each.
 
 Fields:
@@ -7,13 +7,19 @@ Fields:
 - sub_questions: each separate thing the request asks for, in order. id is "q1", "q2", ...; text is the verbatim question sentence or clause; answer_kind is allocation (who gets money and how much), comparison (A/B or benchmark verdict), creative (does a creative meet a requirement / what to change), count (how many), yes_no, or explanation.
 - extra_rules: every condition in the text that changes what may be funded or how much. kind:
   - min_outcomes: "require at least N confirmed outcomes" before funding; args.min_outcomes = N.
-  - hold_for_test: dollars kept back from rollout for a test; args.amount_usd.
-  - block_quote: a whole indivisible booking or quote; args.block_usd, and args.ad_id / args.scope_id only if the text names them.
+  - hold_for_test: a dollar amount kept back from rollout for a test, stated as one total; args.amount_usd.
+  - block_quote: the text requires booking a whole, indivisible block or quote (no partial blocks). This rule only flags the requirement: do not copy a block price into args (the price comes from the booking records). Set args.ad_id / args.scope_id only if the text names them.
   - per_ad_value: a value per qualifying unit for an ad; args.value_usd and args.ad_id.
-  - test_price: a price per test arm or a test fee; args.amount_usd.
+  - test_price: the price of a test stated per arm. args.per_arm_usd = the media price per arm; args.arms = the number of arms only if the text states it (else null); args.fees_usd = a one-time setup or test fee if stated (else null). Give each number's verbatim span in args.per_arm_usd_span, args.arms_span, args.fees_usd_span.
   - result_date: the date a result must be ready by; args.date exactly as written.
   - reference_delivery: a named delivery to use as a reference or benchmark; args.delivery_id.
-  - leave_open_if: budget must stay unallocated under a condition ("only if", "unless"); args.condition is a short verbatim phrase of the condition.
+  - leave_open_if: something is funded or recommended "only if" / "unless" a condition holds on the evidence. Write the condition as one comparison on one pair fact:
+    - args.field, one of: qualifying_outcomes (the confirmed count), primary.status, primary.value, secondary.status, secondary.value, spend_usd;
+    - args.op, one of: ==, !=, <, <=, >, >= (status fields take only == or !=);
+    - args.value, written as text: a number for count, value and spend fields (e.g. "0" for a condition about having no confirmed outcomes), or a status for status fields (confirmed, pending, partial_window, unavailable);
+    - args.effect: exclude_pair when pairs that meet the condition must not be funded; hold_all when the whole budget must stay unallocated if any pair meets it;
+    - args.span: the verbatim clause the value comes from (the value must be readable from it); args.ad_id only if the condition names one ad.
+    If the condition cannot be written this way, use kind other instead.
   - creative_requirement: the shipped creative must show or say something; args.element is the verbatim requirement.
   - other: any other funding condition; args.condition verbatim.
   span is the verbatim clause the rule comes from. Leave unused args null.

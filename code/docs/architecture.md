@@ -1,6 +1,6 @@
 # Campaign agent: architecture design
 
-Status: draft v7. Phases 1–4 are built, and phase 5 is built and tested offline with 0 real model calls (see the implementation notes at the end). Lives at `code/docs/architecture.md` so it ships in `code.zip`; repository paths below are relative to the repo root. v1 was written without repository access. v2 checked it against the SQLite schemas, `sample_output.csv` and `output_json.md`. v3 sets the fill, metric and builder rules from the 37 worked samples. v4 adds a question-type taxonomy built from the 500 scored requests, a creative check, and the model configuration. v5 settles the pre-implementation open questions from the data. v6 makes the model the interpreter and planner, and keeps deterministic code as the calculator and verifier. v7 fits the model calls to the 20-RPD free tier (R45). See [v6 → v7](#revision-log-v6--v7), [v5 → v6](#revision-log-v5--v6), [v4 → v5](#revision-log-v4--v5), [v3 → v4](#revision-log-v3--v4), [v2 → v3](#revision-log-v2--v3) and [v1 → v2](#revision-log-v1--v2).
+Status: draft v7. Phases 1–4 are built. Phase 5 is built, plus the v7 follow-up fixes (checkable rule kinds, readings behind `--interpret`, frozen VLM input, slot window, exact-ratio ranking, packaging). 6 real calls so far: definition 2, audit 3, vision 1 (see the implementation notes at the end). Lives at `code/docs/architecture.md` so it ships in `code.zip`; repository paths below are relative to the repo root. v1 was written without repository access. v2 checked it against the SQLite schemas, `sample_output.csv` and `output_json.md`. v3 sets the fill, metric and builder rules from the 37 worked samples. v4 adds a question-type taxonomy built from the 500 scored requests, a creative check, and the model configuration. v5 settles the pre-implementation open questions from the data. v6 makes the model the interpreter and planner, and keeps deterministic code as the calculator and verifier. v7 fits the model calls to the 20-RPD free tier (R45). See [v6 → v7](#revision-log-v6--v7), [v5 → v6](#revision-log-v5--v6), [v4 → v5](#revision-log-v4--v5), [v3 → v4](#revision-log-v3--v4), [v2 → v3](#revision-log-v2--v3) and [v1 → v2](#revision-log-v1--v2).
 
 Design principle (v6): **the model interprets and plans; deterministic code computes and verifies.**
 
@@ -375,20 +375,23 @@ The inputs are free-text fields that don't depend on `as_of`, so each distinct t
 
 | Input (distinct texts) | Output schema (main fields) | Replaces (now baseline) |
 |---|---|---|
-| Question (329 distinct of 500) | **RequestSpec**: `type` (enum `TYPES` or `null`), `facets[]`, `sub_questions[{id, text, answer_kind: allocation / comparison / creative / count / yes_no / explanation}]`, `extra_rules[{kind, args, span}]` with `kind` ∈ `min_outcomes`, `reference_delivery`, `block_quote`, `per_ad_value`, `test_price`, `result_date`, `hold_for_test`, `leave_open_if`, `creative_requirement`, `other`; `ids_mentioned[]` | `rules.classify`, `extract.*` |
+| Question (329 distinct of 500) | **RequestSpec**: `type` (enum `TYPES` or `null`), `facets[]`, `sub_questions[{id, text, answer_kind: allocation / comparison / creative / count / yes_no / explanation}]`, `extra_rules[{kind, args, span}]` with `kind` ∈ `min_outcomes`, `reference_delivery`, `block_quote`, `per_ad_value`, `test_price`, `result_date`, `hold_for_test`, `leave_open_if`, `creative_requirement`, `other`; `ids_mentioned[]`. *v7 follow-up (`interpret_question/2`):* `leave_open_if` args `{field, op, value, effect, span}`, with `field` ∈ `qualifying_outcomes`, `primary.status`, `primary.value`, `secondary.status`, `secondary.value`, `spend_usd`, `op` ∈ `== != < <= > >=`, `effect` ∈ `exclude_pair`, `hold_all`, and `value` parsed from `span`; `test_price` args `{per_arm_usd, arms, fees_usd}`, each with its own span; `block_quote` is a flag only (no amount: the block price comes from the selected limit row's LimitReading) | `rules.classify`, `extract.*` |
 | `ad_limits.reason` (263 distinct of 792) | **LimitReading**: `status_tags[]`, `creative_requirement {elements[], text_span}` or `null`, `test_terms {per_arm_usd, fees_usd, min_per_arm, daily_assignment, lag_days, result_rule, spans}` or `null`, `contribution_usd`, `block_quote_usd`, `cap_in_text_usd`, `no_capacity`, `notes[]` | `limits.parse_reason` |
 | `measurement_definition` (166 distinct non-null) | **DefinitionEffect**: `effect` ∈ `usable`, `pending`, `partial_window`, `unavailable`; `reason_span` | `measurement` phrase map |
 | A/B audit text: `assignment_method` + `changed_element` + `held_fixed` (205 distinct of 210 arm rows) | **AuditReading**: `flags[]` (audit vocabulary), `clean` (bool), `changed_element` (one phrase), `evidence_spans[]` | `audit.py` |
 
-**Who wins.** A validated LLM reading is used. The regex reading is still computed for every item and stored next to it: `{llm, regex, used, agree}`. When they disagree on a **numeric field or a gate effect**, the item is marked `conflict`. It is listed in the comparison report and reviewed by hand before the final run. The review either fixes the prompt or records a regex error, never a per-case override. `--interpret regex` runs the regex reading for ablations.
+**Who wins.** The regex reading is computed for every item and stored next to the LLM reading: `{llm, regex, used, agree}`. When they disagree on a **numeric field or a gate effect** (limit numbers and test terms, `no_capacity`, the definition effect, the audit `clean` verdict), the item is marked `conflict` and listed in `evaluation/interpret_conflicts.md`.
 
-**Acceptance gate before phase 6:** with the LLM readings, (a) the 270/270 sample metric match and the 37-sample regression still pass; (b) ≥ 98% of items validate on the first or second try; (c) every numeric or effect conflict has been reviewed.
+*v7 follow-up:* the core reads limit reasons, measurement definitions and audit texts through `agent/readings.py`, behind `--interpret llm|regex` (default `llm` with `--llm interpret`, `regex` with `--llm off`; `--llm off --interpret llm` reads the caches only). With `llm`, a text's validated LLM reading is used where it **agrees** with the regex on those fields, or where its conflict is **reviewed**: its item ID is listed in `code/docs/interpret_review.md` with the decision `prompt fixed` or `regex error` (never a per-case decision; a row naming a case ID is rejected). An unreviewed conflict, a missing reading and a validation fallback keep the regex reading. Each case trace records every lookup (`readings.lookups[{kind, item_id, used, why}]`). The LLM limit reading supplies `no_capacity` (limit gate), `contribution_usd` (value terms), `block_quote_usd`, `cap_in_text_usd` and the test-term numbers; the definition reading supplies the gate effect; the audit reading supplies the flags. The **creative requirement is never taken from an LLM reading** (§2.6.2).
+
+**Acceptance gate before phase 6:** with the LLM readings, (a) the 270/270 sample metric match and the 37-sample regression still pass (`tests/test_readings.py`, run on the cached readings); (b) ≥ 98% of items validate on the first or second try; (c) every numeric or effect conflict has been reviewed.
 
 #### 2.6.2 VLM creative check
 
 - **When:** the request or the selected limit row sets a creative requirement for an eligible ad, and the catalog baseline leaves that (ad, requirement) `unclear`. A baseline `no` is a failed exact check on the `ads` row (CTA string, media kind or count, quoted copy), so no reading can release it, and the model is not asked. Dry run: 60 creatives, 113 (creative, requirement) units.
 - **Input:** one item per **creative** (an ad's media file(s), its `ad_copy` and `cta`), with **every requirement that applies to it, grouped under it**, each with a requirement ID. Several creatives go in one call (≤ 10, ≤ 14 MB inline media). Each creative is shown under an opaque label (`creative_<hash>`), never its file name. For a video, the call also gets the segment windows of that ad's deliveries (boundaries only, no counts or dates), so timestamps line up with the evidence rows.
-- **Output** per verdict: `{file, requirement_ids[], present: yes / no / unclear, evidence, timestamp ("mm:ss-mm:ss" or null), source: media / copy / cta}`. **Each verdict must name its creative label and requirement IDs.** A verdict that names a label not in the call, or a requirement ID of another creative, is rejected (never cached), and the affected requirements go back to the queue with the error. A partly answered creative is re-sent with only its missing requirements. A slot-length rule (e.g. a 4-second slot) is checked by the core against segment bounds, not by the model.
+- **Output** per verdict: `{file, requirement_ids[], present: yes / no / unclear, evidence, timestamp ("mm:ss-mm:ss" or null), source: media / copy / cta}`. **Each verdict must name its creative label and requirement IDs.** A verdict that names a label not in the call, or a requirement ID of another creative, is rejected (never cached), and the affected requirements go back to the queue with the error. A partly answered creative is re-sent with only its missing requirements. **Slot length** (v7 follow-up): when a requirement has `max_video_seconds` (regex-extracted, e.g. "maximum 4-second"), a VLM `yes` counts only if its timestamp ends at or before that second; otherwise the pair is `unclear` with the reason "slot window not confirmed". The model is not told the slot length.
+- **Frozen requirement text** (v7 follow-up): VLM units are keyed on the **regex-extracted** requirement text (`LimitSelection.creative_requirement`), and LLM limit readings never change it, so the VLM cache holds whatever the limit stage returns (`tests/test_readings.FrozenVLMInputTest`).
 - **Cache:** per (creative content hash, requirement hash, model, prompt version). The creative hash covers each media file's SHA-256, the copy and the CTA. Verdicts don't depend on `as_of`.
 - **Baseline-vs-VLM rule** (`vision.VisionCreativeProvider`): baseline `no` → `no`; baseline `unclear` + VLM verdict → the VLM verdict, **except** a VLM `no` from a source (CTA or copy) whose catalog check passed. That is a **conflict**: the pair stays `unclear` (unfunded) and the conflict is listed for review. Baseline `unclear` with no cached verdict → `unclear` (R32 B-case policy).
 - **Use:** only `present: yes` lets an ad with a requirement qualify. `no` rejects it, and `unclear` leaves it unfunded with the reason in the rationale (R32 tie order unchanged). The verdict and its evidence are cited in `creative_recommendations` and `evidence_refs` (`ad_`, `video-segment_`). With the model off, the R32 B-case policy applies (catalog survivors stay unfunded).
@@ -424,7 +427,7 @@ The inputs are free-text fields that don't depend on `as_of`, so each distinct t
 1. **Hard rules: correct or reject.**
    - Reject: an ineligible scope, a non-campaign or peer ad, a primary not `confirmed`, `meets_limit` not true, net ≤ 0 (`net_value`), a non-fundable limit row, a creative requirement without a `present: yes` verdict, or an unknown ID.
    - Correct: clamp the amount to min(ad cap, scope room, budget left); floor to whole dollars; recompute `unallocated_budget_usd` (never taken from the plan); recompute test cost, `available_for_test_usd`, `fits_budget` and `fits_deadline` with the calculators.
-2. **Reference fill.** The verifier always computes the v5 reference fill (rank by objective, R32 tie order, greedy). If the corrected plan differs, each difference must cite a `rule_ref` to a validated `extra_rule` whose kind the verifier can check: `min_outcomes`, `block_quote` (whole blocks), `hold_for_test`, `leave_open_if`, `reference_delivery`. If the check passes, the deviation is accepted. Otherwise the reference allocation is used and the part is marked `overridden`.
+2. **Reference fill.** The verifier always computes the v5 reference fill (rank by objective, R32 tie order, greedy). If the corrected plan differs, each difference must cite a `rule_ref` to a validated `extra_rule` whose kind the verifier can check (`verifier.CHECKABLE_KINDS`): `min_outcomes`; `hold_for_test`; `block_quote` (whole blocks: each qualifying pair whose selected limit row states `block_quote_usd` books exactly that block or nothing); `leave_open_if` (the condition is evaluated on each qualifying pair's facts: `exclude_pair` drops the pairs where it holds, `hold_all` holds the whole budget if it holds on any pair; a null fact cannot meet it); `test_price` (hold = per_arm × arms + fees, arms 2 if not stated; refused if a selected limit row prices the test differently or the hold exceeds the budget). `reference_delivery` is evidence, not an allocation rule. If the check passes, the deviation is accepted. Otherwise the reference allocation is used and the part is marked `overridden`.
 3. **One revision round.** The corrections go back to the planner (the revision call in `oneshot`, the `submit_plan` result in `tools`), which may resubmit once, and only when there was a correction. After that, the verifier's corrected plan is final.
 4. **Trace:** every correction is recorded as `{part, kind: corrected / rejected / overridden / accepted_deviation, before, after, rule}`. The evaluator reports plan-vs-reference agreement and correction counts per type.
 
@@ -477,15 +480,15 @@ flowchart TD
 
 | Stage | Input | Runs on | Batching | Calls (dry run) |
 |---|---|---|---|---|
-| 1 Interpretation | 366 questions, 263 limit reasons, 166 definitions, 205 audit texts (distinct, static) | scored + samples | packer: ≤ 80–100 texts per call, ≤ 60k est. input / 28k est. output tokens | 13 |
-| 2 VLM creative check | 60 creatives, 113 (creative, requirement) units the catalog baseline leaves `unclear` | scored + samples | ≤ 10 creatives per call, ≤ 14 MB inline media, all requirements of a creative grouped under it | 6 |
+| 1 Interpretation | 366 questions, 263 limit reasons, 166 definitions, 205 audit texts (distinct, static) | scored + samples | packer: ≤ 80–100 texts per call, ≤ 60k est. input / **16k** est. output tokens | 19 (question 9, limit 5, definition 2, audit 3) |
+| 2 VLM creative check | 60 creatives, 113 (creative, requirement) units the catalog baseline leaves `unclear` | scored + samples | ≤ 10 creatives per call, ≤ 14 MB inline media, all requirements of a creative grouped under it | 6 (1 done) |
 | 3 Planner `oneshot` / `tools` | one case packet each | **37 samples only** | 5 cases per call, no two cases of one campaign | 8 / 24 (3 turns) |
 | 4 Writer | facts + verified plan | **37 samples only** | 5 cases per call | 8 |
 | 4b Writer, scored rationale | facts + verified plan | 500 scored, **only if spare quota** | 25 cases per call | 20 (optional) |
 | 5 Judge | finished sample cases | 37 samples | 5 cases per call, on **model B** (own quota) | 8 |
-| Model B comparison | stages 1–2 | as stages 1–2 | same batches | 19 |
+| Model B comparison | stages 1–2 | as stages 1–2 | same batches | 25 |
 
-**The scored run.** Scored allocations come from the deterministic fill with **verified extra rules** and **VLM verdicts**: `verifier.rules_plan` applies every validated rule of a checkable kind (`min_outcomes`, `hold_for_test`, `block_quote`) from the question's cached reading, cites them all, and the verifier re-checks the plan like any other. The creative check is the catalog baseline plus the cached VLM verdict for what the baseline leaves `unclear` (§2.6.2). Once the stage 1–2 caches are filled, the scored run makes **0 new calls**. The scored rationale stays a template unless spare quota allows the batched writer (25 cases per call, validated per case).
+**The scored run.** Scored allocations come from the deterministic fill with **verified extra rules** and **VLM verdicts**: `verifier.rules_plan` applies every validated rule of a checkable kind (`min_outcomes`, `hold_for_test`, `block_quote`, `leave_open_if`, `test_price`) from the question's cached reading, cites them all, and the verifier re-checks the plan like any other. The creative check is the catalog baseline plus the cached VLM verdict for what the baseline leaves `unclear` (§2.6.2). Once the stage 1–2 caches are filled, the scored run makes **0 new calls**. The scored rationale stays a template unless spare quota allows the batched writer (25 cases per call, validated per case).
 
 **Batching rules.**
 
@@ -515,7 +518,7 @@ The scored run keeps one case per unit of work. It makes no per-case model call 
 | Temperature | 0 | Reproducible cache keys and outputs |
 | Output | `responseMimeType: application/json` with a `responseSchema` per stage | Schema-checked JSON; enums from the code's vocabularies |
 | Media | images and videos inline (base64), several creatives per call, ≤ 14 MB raw media per call; `MEDIA_RESOLUTION_LOW` | The 24 creative-check videos are 6–54 s and ≤ 3.8 MB each, so no upload step is needed |
-| Comparison model (model B) | a second Flash-class model with its **own** free-tier quota; set in `config.COMPARISON_MODEL_ID` after listing the key's models | Runs the stage 1–2 comparison and the judge without spending the main model's RPD |
+| Comparison model (model B) | a second Flash-class model with its **own** free-tier quota; set in `config.COMPARISON_MODEL_ID`. `python3 code/main.py --list-models` lists the key's models (2026-12-13: Flash-Lite text models `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`; no 3.8 Flash-Lite text model); not set until its RPD is known | Runs the stage 1–2 comparison and the judge without spending the main model's RPD |
 | Fallback model | none for the scored run | One model keeps the run reproducible. `usage_report.md` reports every model used, per stage |
 | Rate limits | **5 RPM, 250,000 TPM, 20 RPD** (free tier, per model, per project); `DAILY_CAP` = 18, with 2 spare | RPD resets at midnight Pacific; the persistent counter refuses call 19 |
 | Key | `GEMINI_API_KEY` from the environment or the repo-root `.env`, sent only in the `x-goog-api-key` header | Never logged, never in a URL, never in `code.zip` |
@@ -605,7 +608,7 @@ Reported per case and as totals (target: 37 of 37 before the Gemini layer is bui
 
 ```text
 code/
-├── main.py                  # entry point: python3 code/main.py [--llm off|interpret] [--dry-run] [--resume] [--stage ...] [--max-calls N] [--cases ...]
+├── main.py                  # entry point: python3 code/main.py [--llm off|interpret] [--interpret llm|regex] [--dry-run] [--resume] [--stage ...] [--max-calls N] [--cases ...] [--list-models]
 ├── requirements.txt
 ├── .env.example             # GEMINI_API_KEY=  (real .env never zipped)
 ├── README.md
@@ -613,10 +616,12 @@ code/
 │   ├── architecture.md      # this file
 │   ├── phase1_twin_ties.md  # generated by scripts/twin_ties.py
 │   ├── phase2_measurement_definitions.md  # generated by scripts/phase2_listings.py
-│   └── phase2_audit_text.md # generated by scripts/phase2_listings.py
+│   ├── phase2_audit_text.md # generated by scripts/phase2_listings.py
+│   └── interpret_review.md  # v7: reviewed interpretation conflicts (item ID → prompt fixed / regex error)
 ├── scripts/
 │   ├── twin_ties.py         # phase-1 report: twin-ad ties without a model
-│   └── phase2_listings.py   # phase-2 listings: definitions + A/B audit text
+│   ├── phase2_listings.py   # phase-2 listings: definitions + A/B audit text
+│   └── package.py           # v7: stage + zip code.zip (excludes runs/, traces/, caches, .env, keys)
 ├── agent/
 │   ├── loader.py            # SQLite + CSV + brief parsing
 │   ├── retrieval.py         # as_of-filtered tools incl. ab_tests, video segments, ads, peers
@@ -625,6 +630,7 @@ code/
 │   ├── extract.py           # question-text extraction (reference delivery IDs, later rule terms)
 │   ├── metrics.py           # pooling (mixed rule), primary/secondary values, limit check (phase 3)
 │   ├── limits.py            # ad_limits selection (latest applicable row), dollar cap, reason → requirement + test terms
+│   ├── readings.py          # v7: which reading the core uses (--interpret llm|regex): agree / reviewed / regex; per-case lookup log
 │   ├── rules.py             # two-pass question taxonomy (§2.5): regex baseline for RequestSpec.type
 │   ├── interpret/           # v6: LLM interpretation layer (§2.6.1) (phase 5)
 │   │   ├── schemas.py       # RequestSpec, LimitReading, DefinitionEffect, AuditReading: Gemini schemas + validators (span check)
@@ -666,8 +672,8 @@ code/
 │   ├── evaluation.md        # generated
 │   ├── comparison.md        # generated (v6)
 │   └── usage_report.md      # generated
-├── runs/                    # sample-run outputs (not the submission)
-├── traces/                  # one JSON per scored case (ships in code.zip)
+├── runs/                    # NOT in code.zip: model cache, daily quota, usage ledger, re-queue file, measured media tokens, sample outputs and traces
+├── traces/                  # NOT in code.zip (v7 follow-up): one JSON per scored case, regenerated by the run
 └── tests/
     ├── test_samples.py      # 37-sample regression
     ├── test_metrics.py      # pooling incl. mixed settled/pending (case_58 pair), 270-object sample regression
@@ -686,7 +692,10 @@ code/
     ├── synthetic.py         # synthetic requests / pairs / cases for allocator and verifier tests
     ├── test_interpret.py    # schema + span validation, baseline adapters, batched stages, table + conflicts (phase 5)
     ├── test_llm.py          # quota, rate limiter, client (fake transport), cache, packer, runner, ledger, day plan, dry run (phase 5)
-    └── test_vision.py       # grouping, opaque labels, wrong-file rejection, narrowing, token measurement, provider rule (phase 5)
+    ├── test_vision.py       # grouping, opaque labels, wrong-file rejection, narrowing, token measurement, provider rule, slot window (phase 5)
+    ├── test_rule_kinds.py   # question schema v2 + verifier: leave_open_if, test_price, block_quote from the limit row (v7)
+    ├── test_readings.py     # review file, agree/reviewed/regex choice, gate effects, frozen VLM input, 270/37 on LLM readings (v7)
+    └── test_packaging.py    # code.zip contents listed from a temp build (v7)
 ```
 
 `handlers/` (one module per question type) is dropped in v6: the planner decides what each case needs, and type-specific numbers come from calculators it calls.
@@ -722,14 +731,14 @@ Limits: 5 RPM, 250,000 TPM, **20 RPD per model**. **At most 18 real calls a day*
 
 | Stage | Items → units | Batches | Est. tokens per call (in / out) |
 |---|---|---|---|
-| `interpret_question` | 366 texts | 5 (4 × 80 + 46) | ~11–12k / ~28k (last: ~8k / ~16k) |
-| `interpret_limit` | 263 texts | 3 (100, 100, 63) | ~7–9k / ~16–25k |
-| `interpret_definition` | 166 texts | 2 (100, 66) | ~4–7k / ~4–6k |
-| `interpret_audit` | 205 texts | 3 (80, 80, 45) | ~9–16k / ~7–12k |
-| `vision` | 60 creatives → 113 units (3 copy-only, 24 with video, 1 eight-image gallery) | 6 (≤ 10 creatives, 2–4 MB media) | ~19–44k / ~2.2–2.4k |
-| **Static total** | | **19 calls** | |
+| `interpret_question` (prompt v2) | 366 texts | 9 (8 × 45 + 6) | ~7–8k / ~16k (last: ~3k / ~2k) |
+| `interpret_limit` | 263 texts | 5 (4 × 64 + 7) | ~5–7k / ~16k (last: ~2k / ~2k) |
+| `interpret_definition` | 166 texts | 2 (100, 66), **done** | actual 6.1k / 5.3k and 4.5k / 3.6k |
+| `interpret_audit` | 205 texts | 3 (80, 80, 45), **done** | actual 14.0k / 8.0k, 14.1k / 10.8k, 8.3k / 6.4k |
+| `vision` | 60 creatives → 113 units (3 copy-only, 24 with video, 1 eight-image gallery) | 6 (≤ 10 creatives, 2–4 MB media); batch 1 **done** (20 units) | batch 1 actual 9.3k / 2.1k; the rest ~7–14k / ~2.2k with measured tokens |
+| **Static total** | | **25 calls (6 done, 19 left)** | |
 
-Output tokens, not input, bound the interpretation batches: the packer caps estimated output at 28k per call (`MAX_OUTPUT_TOKENS` 32,768). VLM token estimates use planning values (1,100 per image, 300 per video second, deliberately high for low media resolution) until the **first real VLM batch** records the measured tokens per image and per video second (from the response's per-modality token counts) in `code/runs/llm_measured.json`. This table is then updated from the measurement.
+Output tokens, not input, bound the interpretation batches: the packer caps estimated output at **16k per call** (`BATCH_OUTPUT_TOKENS`), half of `MAX_OUTPUT_TOKENS` 32,768, which also counts thinking tokens, so a long reading is not cut off and the call wasted (v7 follow-up; at 28k the question and limit stages took 5 and 3 calls, now 9 and 5). Actual output per item so far: definition ~53 tokens (estimate 60), audit ~100–135 (estimate 150). **Measured media tokens** (first VLM batch, low media resolution, `code/runs/llm_measured.json`): **258 tokens per image** and **91 per video second** (planning values were 1,100 and 300). With these, VLM calls are bound by the 10-creatives-per-call limit, not by tokens or bytes.
 
 **Sample-only and optional stages (phases 6–7, planned):** 37 samples → 8 batches of ≤ 5 cases, no two cases of one campaign. Planner `oneshot` 8, revision ≤ 3 (assumes ≤ 30% of cases corrected, re-batched 5 per call), writer 8, planner `tools` 24 (8 batches × ≤ 3 turns), judge 8 on model B. Optional scored rationale writer: 500 ÷ 25 = 20.
 
@@ -737,7 +746,8 @@ Output tokens, not input, bound the interpretation batches: the packer caps esti
 
 | Day | `gemini-3.8-flash` | Calls | Model B (own quota) | Calls |
 |---|---|---|---|---|
-| 1 | interpret: question 5, limit 3, definition 2, audit 3; **vision 3** (the first VLM batch measures tokens) | 16 | comparison: the same stage 1–2 batches | 16 |
+| 0 (2026-12-12, done) | interpret: definition 2, audit 3; vision 1 (measured media tokens) | 6 | — | 0 |
+| 1 | interpret: question 9, limit 5; vision 2 | 16 | comparison: question 9, limit 5, vision 2 | 16 |
 | 2 | vision 3 · planner `oneshot` 8 · revision 3 · writer (samples) 2 | 16 | comparison: vision 3 | 3 |
 | 3 | writer (samples) 6 · planner `tools` 10 | 16 | — | 0 |
 | 4 | planner `tools` 14 · *optional* scored writer 2 | 16 | judge (samples) 8 | 8 |
@@ -821,9 +831,26 @@ Where the code differs from, or adds to, v5. **Test command (the only one):** `c
 - **Dry run (empty caches).** 19 static calls (13 interpretation + 6 VLM), 8 sample batches, and the day plan in §6.1.
 - **Tests.** 169 → 231. New files: `test_llm.py` (32), `test_interpret.py` (17), `test_vision.py` (13), plus the hardcoding guard extended to the new modules. `--llm off` output is byte-identical to phase 4.
 
+## Implementation notes (phase 5 follow-up, v7 fixes)
+
+**Real calls: 6** on 2026-12-12 (Pacific), all approved: `interpret_definition` 2 and `interpret_audit` 3 (166 + 205 readings, all validated on the first try), and one `vision` batch (10 creatives, 20 units) that measured media tokens. Definitions: 166/166 agree with the regex. Audit: 202 agree; 3 differ only in `clean_assignment` alongside an open publisher check (`clean` is false in both readings, so no conflict).
+
+1. **Checkable rule kinds.** `verifier.CHECKABLE_KINDS` adds `leave_open_if` and `test_price`, and `block_quote` takes its amount from the selected limit row (`LimitSelection.block_quote_usd`). The vocabularies (`FACT_FIELDS`, `CONDITION_OPS`, `LEAVE_OPEN_EFFECTS`) live in the verifier; the question schema's enums and `layer.VERIFIER_RULE_KINDS` import them. Prompt `interpret_question/2`.
+2. **Output target** 16k per call (`BATCH_OUTPUT_TOKENS`): 25 static calls in all, 19 left.
+3. **Readings in the core** (`agent/readings.py`, `--interpret`). With the cached readings, `--llm off --interpret llm` gives a byte-identical `output.csv` and sample output; 302 definition lookups use the LLM reading and the 303 limit lookups stay regex (limit stage not run yet). The audit flags have no consumer in the scored path yet (the A/B comparison engine is phase 6), so audit readings only reach `audit.row_flags`. The audit `clean` disagreement now counts as a conflict (it is a gate).
+4. **Frozen VLM input**: see §2.6.2.
+5. **Slot window**: see §2.6.2. `Requirement.max_video_seconds` comes from the regex requirement and is not part of the requirement hash.
+6. **Packaging**: `scripts/package.py` stages `code/` into `submission-stage/` and writes `code.zip`, excluding `code/runs/` and `code/traces/`.
+7. **Ranking** compares exact ratios (`allocator.rank_exact`, `fractions.Fraction` of spend, outcomes and the cents-exact net), so a rounded-value tie is no longer a tie. `rank_value` (the rounded display value) and every pinned number are unchanged; `--llm off` output is byte-identical.
+8. **Model B**: `--list-models` (metadata request, no daily-counter use). `COMPARISON_MODEL_ID` stays unset until the Flash-Lite RPD is known.
+
+Tests 231 → 262.
+
 ## Open questions
 
 Resolved by the data:
+
+- Image and video tokens at low media resolution: 258 per image, 91 per video second (first VLM batch, 2026-12-12).
 
 - Column names: confirmed (see schemas in `dataset/*.sqlite`).
 - Delivery dates: no client delivery is dated after `as_of`, so `reported_on` filtering is enough.
@@ -844,7 +871,7 @@ Resolved by the data:
 
 Still open:
 
-- Comparison/judge model (model B): which second Flash-class model is on the free tier for this key, and its RPM/RPD (assumed to match the main model's in §6.1).
-- Image and video tokens at low media resolution: recorded by the first real VLM batch (`code/runs/llm_measured.json`); then update §6.1.
+- Comparison/judge model (model B): Flash-Lite candidates on this key are `gemini-3.5-flash-lite` and `gemini-3.1-flash-lite`; waiting for the free-tier RPD (assumed to match the main model's in §6.1).
 - One-shot revision rate in practice (the plan assumes ≤ 30% of cases corrected); measure on the 37 samples in phase 6.
-- Real interpretation output length per item (the packer assumes 350 / 250 / 60 / 150 output tokens per question / limit / definition / audit); check against the first real batch of each kind.
+- Real interpretation output length per item for questions and limits (the packer assumes 350 / 250); definitions and audits measured below their estimates (§6.1).
+- `test_price` holds the test cost from the budget before the fill. Questions that test "using the balance after those rollout allocations" are unaffected while ad and scope caps bind before the budget; if the budget binds, the hold would take dollars from the rollout. Check on the scored cases once the question stage has run.

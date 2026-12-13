@@ -29,7 +29,9 @@ from typing import Any
 from ..audit import AUDIT_FLAGS, is_clean
 from ..limits import LIMIT_STATUS_TAGS
 from ..measurement import EFFECTS
+from ..measurement import STATUSES
 from ..rules import TYPES
+from ..verifier import (CONDITION_OPS, FACT_FIELDS, LEAVE_OPEN_EFFECTS, STATUS_FIELDS)
 
 KINDS: tuple[str, ...] = ("question", "limit", "definition", "audit")
 
@@ -42,7 +44,9 @@ MEDIA_KINDS: tuple[str, ...] = ("text_only", "image", "gallery", "video")
 TEST_TERM_FIELDS: tuple[str, ...] = ("per_arm_usd", "setup_usd", "required_per_arm",
                                      "available_per_arm", "daily_per_arm", "review_days")
 LIMIT_NUMBER_FIELDS: tuple[str, ...] = ("contribution_usd", "block_quote_usd", "cap_in_text_usd")
-RULE_NUMBER_ARGS: tuple[str, ...] = ("min_outcomes", "amount_usd", "block_usd", "value_usd")
+RULE_NUMBER_ARGS: tuple[str, ...] = ("min_outcomes", "amount_usd", "value_usd")
+# test_price numbers, each checked against its own span (args.<name>_span), else the rule span
+TEST_PRICE_ARGS: tuple[str, ...] = ("per_arm_usd", "arms", "fees_usd")
 RULE_ID_ARGS: tuple[str, ...] = ("ad_id", "scope_id", "delivery_id")
 
 S, N, I, B, O, A = "STRING", "NUMBER", "INTEGER", "BOOLEAN", "OBJECT", "ARRAY"
@@ -74,9 +78,19 @@ READING_SCHEMAS: dict[str, dict] = {
             "span": {"type": S},
             "args": _obj({
                 "min_outcomes": _nullable(I), "amount_usd": _nullable(N),
-                "block_usd": _nullable(N), "value_usd": _nullable(N),
+                "value_usd": _nullable(N),
                 "ad_id": _nullable(S), "scope_id": _nullable(S), "delivery_id": _nullable(S),
-                "date": _nullable(S), "condition": _nullable(S), "element": _nullable(S)},
+                "date": _nullable(S), "condition": _nullable(S), "element": _nullable(S),
+                # leave_open_if: a structured condition on one pair fact
+                "field": _nullable(S, enum=list(FACT_FIELDS)),
+                "op": _nullable(S, enum=list(CONDITION_OPS)),
+                "value": _nullable(S),
+                "effect": _nullable(S, enum=list(LEAVE_OPEN_EFFECTS)),
+                "span": _nullable(S),
+                # test_price: per-arm media price, number of arms, one-time fees
+                "per_arm_usd": _nullable(N), "arms": _nullable(I), "fees_usd": _nullable(N),
+                "per_arm_usd_span": _nullable(S), "arms_span": _nullable(S),
+                "fees_usd_span": _nullable(S)},
                 required=[])})},
         "ids_mentioned": {"type": A, "items": {"type": S}},
     }),
@@ -217,10 +231,67 @@ def validate_question(r: Any, text: str) -> list[str]:
             e.append(f"extra_rules[{i}]: min_outcomes rule without args.min_outcomes")
         if kind == "hold_for_test" and args.get("amount_usd") is None:
             e.append(f"extra_rules[{i}]: hold_for_test rule without args.amount_usd")
+        if kind == "leave_open_if":
+            check_condition(e, f"extra_rules[{i}].args", args, text)
+        if kind == "test_price":
+            check_test_price(e, f"extra_rules[{i}].args", args, span, text)
     for x in r.get("ids_mentioned") or []:
         if x not in ids_in(text):
             e.append(f"ids_mentioned {x!r} is not in the question")
     return e
+
+
+_STATUS_WORDS = {"partial_window": "partial"}
+
+
+def check_condition(errors: list[str], where: str, args: dict, text: str) -> None:
+    """leave_open_if: field / op / effect from the vocabularies; the value parses
+    from args.span, which is verbatim in the question."""
+    f, op, eff, span = args.get("field"), args.get("op"), args.get("effect"), args.get("span")
+    if f not in FACT_FIELDS:
+        errors.append(f"{where}.field {f!r} is not one of {list(FACT_FIELDS)}")
+    if op not in CONDITION_OPS:
+        errors.append(f"{where}.op {op!r} is not one of {list(CONDITION_OPS)}")
+    if eff not in LEAVE_OPEN_EFFECTS:
+        errors.append(f"{where}.effect {eff!r} is not one of {list(LEAVE_OPEN_EFFECTS)}")
+    check_span(errors, f"{where}.span", span, text)
+    if not span:
+        return
+    value = args.get("value")
+    if value in (None, ""):
+        errors.append(f"{where}.value is missing")
+        return
+    if f in STATUS_FIELDS:
+        v = str(value).strip().lower()
+        if v not in STATUSES:
+            errors.append(f"{where}.value {value!r} is not a status {list(STATUSES)}")
+        elif _STATUS_WORDS.get(v, v) not in norm(span).lower():
+            errors.append(f"{where}.value {value!r} does not appear in its span {span!r}")
+        if op not in ("==", "!="):
+            errors.append(f"{where}.op {op!r}: a status field takes == or !=")
+    elif f in FACT_FIELDS:
+        try:
+            x = float(str(value).replace(",", "").replace("$", ""))
+        except ValueError:
+            errors.append(f"{where}.value {value!r} is not a number")
+            return
+        if span and not any(abs(v - x) < 0.005 for v in numbers_in(span)):
+            errors.append(f"{where}.value={value} does not appear in its span {span!r}")
+
+
+def check_test_price(errors: list[str], where: str, args: dict, rule_span: str,
+                     text: str) -> None:
+    """test_price: per_arm_usd required; arms and fees_usd optional; each number
+    parses from its own span (args.<name>_span) or else the rule span."""
+    if args.get("per_arm_usd") is None:
+        errors.append(f"{where}: test_price rule without per_arm_usd")
+    for a in TEST_PRICE_ARGS:
+        own = args.get(f"{a}_span")
+        if own:
+            check_span(errors, f"{where}.{a}_span", own, text)
+        check_number(errors, f"{where}.{a}", args.get(a), own or rule_span, text)
+    if args.get("arms") is not None and (not isinstance(args["arms"], int) or args["arms"] < 1):
+        errors.append(f"{where}.arms {args['arms']!r} is not a whole number >= 1")
 
 
 def _span_map(r: dict) -> dict[str, str]:

@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from . import readings
 from .allocator import CaseAllocation, allocate_case
 from .builders import build_row
 from .creative import CreativeVerdictProvider
@@ -31,15 +32,24 @@ class CaseOutput:
 def run_case(ds: Dataset, req: Request, provider: CreativeVerdictProvider,
              run_id: str = "", mode: str = MODE_OFF,
              extra_rules: list[dict[str, Any]] | None = None,
-             interpretation: dict[str, Any] | None = None) -> CaseOutput:
+             interpretation: dict[str, Any] | None = None,
+             readings_source: readings.RegexReadings | None = None) -> CaseOutput:
     """``mode="interpret"`` (R45 scored path): the provider is the VLM-backed
     creative check and ``extra_rules`` are the validated readings of the
-    question; the plan is the fill with those rules applied (no planner)."""
-    ctx = allocate_case(ds, req, provider)
-    ctx.extra_rules = list(extra_rules or [])
-    plan = rules_plan(ctx) if ctx.extra_rules else reference_plan(ctx)
-    vp = verify(plan, ctx)
-    row = build_row(ds, ctx, vp)
+    question; the plan is the fill with those rules applied (no planner).
+
+    ``readings_source`` decides which reading of each limit reason,
+    measurement definition and audit text the core uses (``--interpret``;
+    default: regex). Its lookups for this case go into ``trace["readings"]``."""
+    src = readings_source or readings.RegexReadings()
+    src.take_log()
+    with readings.use(src):
+        ctx = allocate_case(ds, req, provider)
+        ctx.extra_rules = list(extra_rules or [])
+        plan = rules_plan(ctx) if ctx.extra_rules else reference_plan(ctx)
+        vp = verify(plan, ctx)
+        row = build_row(ds, ctx, vp)
+    lookups = src.take_log()
     trace = {
         "case_id": req.case_id, "run_id": run_id, "as_of": req.as_of, "mode": mode,
         "degraded": mode == MODE_OFF,
@@ -49,6 +59,10 @@ def run_case(ds: Dataset, req: Request, provider: CreativeVerdictProvider,
                          ("--llm interpret: cached interpretation readings and VLM verdicts; "
                           "plan = fill with checkable extra rules (no planner); template text"),
         "interpretation": interpretation,
+        "readings": {"source": src.name,
+                     "llm_used": sum(1 for x in lookups if x["used"] == "llm"),
+                     "regex_used": sum(1 for x in lookups if x["used"] == "regex"),
+                     "lookups": lookups},
         "request": {k: v for k, v in req.raw.items()},
         "creative": [v.as_json() | {"scope_id": d.scope_id}
                      for d in ctx.decisions for v in d.verdicts],

@@ -205,6 +205,29 @@ class ClientTest(TmpMixin, unittest.TestCase):
             GeminiClient("", transport=FakeTransport([]))
 
 
+class ListModelsTest(unittest.TestCase):
+    def test_pages_and_filter(self):
+        from agent.llm.client import list_models
+        pages = {None: {"models": [
+                     {"name": "models/gemini-a", "displayName": "A",
+                      "supportedGenerationMethods": ["generateContent"],
+                      "inputTokenLimit": 10, "outputTokenLimit": 5},
+                     {"name": "models/embed-b", "supportedGenerationMethods": ["embedContent"]}],
+                     "nextPageToken": "p2"},
+                 "p2": {"models": [{"name": "models/gemini-c",
+                                    "supportedGenerationMethods": ["generateContent"]}]}}
+        seen = []
+
+        def transport(url, headers):
+            seen.append((url, headers))
+            return pages["p2" if "pageToken=p2" in url else None]
+
+        got = list_models("k", transport)
+        self.assertEqual([m["name"] for m in got], ["gemini-a", "gemini-c"])
+        self.assertTrue(all(h == {"x-goog-api-key": "k"} for _, h in seen))
+        self.assertTrue(all("key=" not in u for u, _ in seen))
+
+
 class ApiKeyTest(TmpMixin, unittest.TestCase):
     def test_env_then_dotenv(self):
         env = self.tmp / ".env"

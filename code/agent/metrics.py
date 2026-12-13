@@ -133,8 +133,8 @@ def value_terms(req: Request, limit_contribution: dict[tuple[str, str], float] |
 def limit_contributions(ds: Dataset, req: Request, scope_ids) -> dict[tuple[str, str], float]:
     """contribution_usd of the selected ad_limits row per (scope, ad), where stated."""
     sels, _ = select_case_limits(ds, req, scope_ids)
-    return {pair: sel.parsed["contribution_usd"] for pair, sel in sels.items()
-            if sel.selected and sel.parsed.get("contribution_usd") is not None}
+    return {pair: sel.reading["contribution_usd"] for pair, sel in sels.items()
+            if sel.selected and sel.reading.get("contribution_usd") is not None}
 
 
 def pair_value(value, value_source: str, scope_id: str, ad_id: str):

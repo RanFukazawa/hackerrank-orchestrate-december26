@@ -17,8 +17,10 @@ For one request:
    ``creative_unclear``       a creative requirement verdict is ``unclear``
    =========================  ==============================================
 
-2. **Rank** qualifying pairs by the objective: cost per outcome ascending, net
-   per dollar of spend descending, outcomes per $100 descending. Ties (R32):
+2. **Rank** qualifying pairs by the objective, compared as **exact ratios**
+   (``fractions.Fraction`` of the pooled inputs, never rounded floats): cost
+   per outcome ascending, net per dollar of spend descending, outcomes per
+   $100 descending. Ties (R32):
    creative verdict (``yes`` before no requirement), then higher qualifying
    count, then lower ad number, then scope ID. ``tie_broken_by`` records which
    key separated a pair from the one ranked just before it.
@@ -37,6 +39,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from fractions import Fraction
 from typing import Any, Iterable, Mapping, Sequence
 
 from .creative import (NO, UNCLEAR, YES, CreativeVerdict, CreativeVerdictProvider,
@@ -84,7 +87,8 @@ class PairDecision:
     verdicts: list[CreativeVerdict] = field(default_factory=list)
     reasons: list[str] = field(default_factory=list)
     rank: int | None = None
-    rank_value: float | None = None
+    rank_value: float | None = None          # display value (rounded metric, as before)
+    rank_exact: Fraction | None = None       # exact ratio the ranking sorts and ties on
     tie_broken_by: str | None = None
 
     @property
@@ -188,10 +192,39 @@ def rank_value(objective: str, m: PairMetrics) -> float:
     raise ValueError(f"unknown objective {objective!r}")
 
 
+def _exact(x: float | int) -> Fraction:
+    """A money or count value as an exact fraction (its decimal text, so 0.1 is 1/10)."""
+    return Fraction(str(x))
+
+
+def rank_exact(objective: str, m: PairMetrics) -> Fraction | None:
+    """The objective as an exact ratio, larger is better; None = -infinity.
+
+    Computed from the pooled inputs, not the rounded metric value:
+    cost per outcome = spend / outcomes; net per dollar = net / spend;
+    outcomes per $100 = 100 x outcomes / spend. (The net value itself is a
+    cents amount, so its two-decimal value is exact.)"""
+    if objective == "cost_per_outcome":
+        n = m.qualifying_outcomes
+        if n:
+            return -(_exact(m.spend_usd) / n)
+        return None if m.primary.value is None else -_exact(m.primary.value)
+    if objective == "net_value":
+        if not m.spend_usd or m.primary.value is None:
+            return None
+        return _exact(m.primary.value) / _exact(m.spend_usd)
+    if objective == "max_confirmed_outcomes":
+        if not m.spend_usd:
+            return None
+        return 100 * Fraction(m.qualifying_outcomes or 0) / _exact(m.spend_usd)
+    raise ValueError(f"unknown objective {objective!r}")
+
+
 def _sort_key(d: PairDecision) -> tuple:
     verdict_rank = 0 if d.verdict == YES else 1
-    return (-d.rank_value, verdict_rank, -(d.metrics.qualifying_outcomes or 0),
-            ad_number(d.ad_id), d.scope_id)
+    exact = d.rank_exact
+    return ((1, 0) if exact is None else (0, -exact), verdict_rank,
+            -(d.metrics.qualifying_outcomes or 0), ad_number(d.ad_id), d.scope_id)
 
 
 def rank(decisions: Iterable[PairDecision], objective: str) -> list[PairDecision]:
@@ -199,11 +232,12 @@ def rank(decisions: Iterable[PairDecision], objective: str) -> list[PairDecision
     q = [d for d in decisions if d.qualifies]
     for d in q:
         d.rank_value = rank_value(objective, d.metrics)
+        d.rank_exact = rank_exact(objective, d.metrics)
     q.sort(key=_sort_key)
     prev = None
     for i, d in enumerate(q, 1):
         d.rank, d.tie_broken_by = i, None
-        if prev is not None and math.isclose(prev.rank_value, d.rank_value, abs_tol=1e-9):
+        if prev is not None and prev.rank_exact == d.rank_exact:
             a, b = _sort_key(prev)[1:], _sort_key(d)[1:]
             d.tie_broken_by = next((k for k, x, y in zip(TIE_KEYS, a, b) if x != y), "identical")
         prev = d

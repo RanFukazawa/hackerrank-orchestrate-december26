@@ -29,6 +29,7 @@ from ..llm.batching import Item, Outcome, StageSpec
 from ..llm.cache import ItemCache, stable_hash
 from ..llm.prompting import load_prompt
 from ..loader import Dataset
+from ..verifier import CHECKABLE_KINDS
 from . import baseline
 from .schemas import (KINDS, LIMIT_NUMBER_FIELDS, TEST_TERM_FIELDS, batch_schema, norm,
                       validate)
@@ -44,7 +45,8 @@ PACKING: dict[str, dict[str, int]] = {
     "definition": {"max_items": 100, "est_out": 60},
     "audit": {"max_items": 80, "est_out": 150},
 }
-VERIFIER_RULE_KINDS = ("min_outcomes", "hold_for_test", "block_quote")
+VERIFIER_RULE_KINDS = CHECKABLE_KINDS     # min_outcomes, hold_for_test, block_quote,
+#                                          leave_open_if, test_price
 
 
 @dataclass(frozen=True)
@@ -206,7 +208,7 @@ def compare(kind: str, llm: dict, regex: dict) -> list[dict[str, Any]]:
         diff("effect", llm.get("effect"), regex.get("effect"), True)
     elif kind == "audit":
         diff("flags", sorted(llm.get("flags") or []), sorted(regex.get("flags") or []), False)
-        diff("clean", llm.get("clean"), regex.get("clean"), False)
+        diff("clean", llm.get("clean"), regex.get("clean"), True)      # the A/B gate
     return d
 
 
@@ -289,8 +291,10 @@ class InterpretationTable:
         st = self.stats()
         lines = ["# Interpretation layer: regex vs LLM", "",
                  f"Model `{self.model}`. A conflict is a disagreement on a numeric field or a "
-                 "gate effect; each one is reviewed by hand before a run uses the readings "
-                 "(a review fixes the prompt or records a regex error, never a per-case override).",
+                 "gate effect. With `--interpret llm` the core keeps the regex reading of a "
+                 "conflicting text until its item ID is listed in `code/docs/interpret_review.md` "
+                 "(`prompt fixed` or `regex error`, never a per-case override); agreeing "
+                 "readings are used as they are.",
                  "", "| kind | texts | LLM readings | regex fallback | agree | disagree | conflicts |",
                  "|---|---|---|---|---|---|---|"]
         for k, s in st.items():

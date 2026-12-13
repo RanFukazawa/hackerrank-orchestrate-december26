@@ -15,16 +15,39 @@ validated extra rules of the request (interpretation layer; ``[]`` with
 ``--llm off``). A plan may deviate from the reference fill only through a
 cited rule whose kind the verifier can check:
 
-=================  ==========================================  ==================
-kind               args                                        effect
-=================  ==========================================  ==================
-``min_outcomes``   ``{"min_outcomes": n}``                     exclude qualifying
-                                                               pairs with fewer
-                                                               confirmed outcomes
-``hold_for_test``  ``{"amount_usd": x}``                       hold x from budget
-``block_quote``    ``{"ad_id", "scope_id", "block_usd"}``      book exactly the
-                                                               block or nothing
-=================  ==========================================  ==================
+==================  ===========================================  ==========================
+kind                args                                         effect
+==================  ===========================================  ==========================
+``min_outcomes``    ``{"min_outcomes": n}``                      exclude qualifying pairs
+                                                                 with fewer confirmed
+                                                                 outcomes
+``hold_for_test``   ``{"amount_usd": x}``                        hold x from the budget
+``block_quote``     ``{"ad_id"?, "scope_id"?}`` (a flag only)    book exactly the block
+                                                                 of each qualifying pair
+                                                                 whose selected limit row
+                                                                 states one
+                                                                 (``block_quote_usd``),
+                                                                 or nothing
+``leave_open_if``   ``{"field", "op", "value", "effect",         evaluate the condition
+                    "ad_id"?}``                                  on each qualifying pair's
+                                                                 facts; ``exclude_pair``
+                                                                 drops the pairs where it
+                                                                 holds, ``hold_all`` holds
+                                                                 the whole budget if it
+                                                                 holds on any pair
+``test_price``      ``{"per_arm_usd", "arms"?, "fees_usd"?}``    hold per_arm x arms +
+                                                                 fees, cross-checked
+                                                                 against the selected
+                                                                 limit rows' test terms
+==================  ===========================================  ==========================
+
+``leave_open_if`` fields come from :data:`FACT_FIELDS`, operators from
+:data:`CONDITION_OPS`, effects from :data:`LEAVE_OPEN_EFFECTS`. A fact that is
+null (e.g. a pending count) cannot meet a numeric condition; such pairs are
+listed as ``unknown``. ``test_price`` without ``arms`` assumes a two-arm
+comparison and records that; it is refused when a selected limit row prices
+the test differently, or when the hold exceeds the budget. The block amount of
+``block_quote`` always comes from the limit row, never from the question.
 
 Steps:
 
@@ -55,7 +78,15 @@ from .limits import whole_dollars
 
 Row = dict[str, Any]
 
-CHECKABLE_KINDS: tuple[str, ...] = ("min_outcomes", "hold_for_test", "block_quote")
+CHECKABLE_KINDS: tuple[str, ...] = ("min_outcomes", "hold_for_test", "block_quote",
+                                    "leave_open_if", "test_price")
+# leave_open_if vocabulary (also the interpretation schema's enums)
+FACT_FIELDS: tuple[str, ...] = ("qualifying_outcomes", "primary.status", "primary.value",
+                                "secondary.status", "secondary.value", "spend_usd")
+STATUS_FIELDS: tuple[str, ...] = ("primary.status", "secondary.status")
+CONDITION_OPS: tuple[str, ...] = ("==", "!=", "<", "<=", ">", ">=")
+LEAVE_OPEN_EFFECTS: tuple[str, ...] = ("exclude_pair", "hold_all")
+DEFAULT_ARMS = 2                # a comparison has two arms unless the text says otherwise
 CORRECTION_KINDS: tuple[str, ...] = ("corrected", "rejected", "overridden", "accepted_deviation")
 
 
@@ -131,14 +162,160 @@ def _rule_effects(ctx: CaseAllocation, rule_ids: list[str]
             holds[BUDGET_HOLD] = holds.get(BUDGET_HOLD, 0) + x
             applied.append({"rule": rid, "kind": kind, "amount_usd": x})
         elif kind == "block_quote":
-            pair = (args.get("ad_id"), args.get("scope_id"))
-            block = args.get("block_usd")
-            if ctx.decision(*pair) is None or not isinstance(block, (int, float)) or block <= 0:
-                refused.append({"rule": rid, "kind": kind, "why": "unknown pair or bad block amount"})
+            blocks = _limit_blocks(ctx, args)
+            if not blocks:
+                refused.append({"rule": rid, "kind": kind,
+                                "why": "no qualifying pair has a selected limit row that states "
+                                       "a block quote"})
                 continue
-            fixed[pair] = block
-            applied.append({"rule": rid, "kind": kind, "pair": list(pair), "block_usd": block})
+            for pair, (block, limit_id) in blocks.items():
+                fixed[pair] = block
+            applied.append({"rule": rid, "kind": kind,
+                            "blocks": [{"pair": list(p), "block_usd": b, "limit_id": lid}
+                                       for p, (b, lid) in blocks.items()]})
+        elif kind == "leave_open_if":
+            res = _condition(ctx, args)
+            if "why" in res:
+                refused.append({"rule": rid, "kind": kind, "why": res["why"]})
+                continue
+            met = res["met"]
+            if args["effect"] == "exclude_pair":
+                exclusions.update(met)
+            elif met:
+                holds[BUDGET_HOLD] = ctx.budget
+            applied.append({"rule": rid, "kind": kind, "field": args["field"], "op": args["op"],
+                            "value": res["value"], "effect": args["effect"],
+                            "met": [list(p) for p in met],
+                            "unknown": [list(p) for p in res["unknown"]],
+                            "held_all": args["effect"] == "hold_all" and bool(met)})
+        elif kind == "test_price":
+            res = _test_hold(ctx, args)
+            if "why" in res:
+                refused.append({"rule": rid, "kind": kind, "why": res["why"]})
+                continue
+            if holds.get(BUDGET_HOLD, 0) + res["hold_usd"] > ctx.budget:
+                refused.append({"rule": rid, "kind": kind,
+                                "why": f"test hold {res['hold_usd']} plus earlier holds exceeds "
+                                       f"the budget {ctx.budget}"})
+                continue
+            holds[BUDGET_HOLD] = holds.get(BUDGET_HOLD, 0) + res["hold_usd"]
+            applied.append({"rule": rid, "kind": kind, **res})
     return exclusions, holds, fixed, applied, refused
+
+
+def _num(x: Any) -> float | None:
+    if isinstance(x, bool):
+        return None
+    if isinstance(x, (int, float)):
+        return float(x)
+    try:
+        return float(str(x).replace(",", "").replace("$", "").strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def pair_fact(d, field_name: str) -> Any:
+    """One :data:`FACT_FIELDS` value of a pair decision."""
+    m = d.metrics
+    return {"qualifying_outcomes": m.qualifying_outcomes, "primary.status": m.primary.status,
+            "primary.value": m.primary.value, "secondary.status": m.secondary.status,
+            "secondary.value": m.secondary.value, "spend_usd": m.spend_usd}[field_name]
+
+
+_OPS = {"==": lambda a, b: a == b, "!=": lambda a, b: a != b, "<": lambda a, b: a < b,
+        "<=": lambda a, b: a <= b, ">": lambda a, b: a > b, ">=": lambda a, b: a >= b}
+
+
+def _condition(ctx: CaseAllocation, args: Mapping[str, Any]) -> dict[str, Any]:
+    """Evaluate a leave_open_if condition on each qualifying pair (restricted to
+    ``ad_id`` / ``scope_id`` when given). ``{"why"}`` when the rule is malformed."""
+    f, op, effect = args.get("field"), args.get("op"), args.get("effect")
+    if f not in FACT_FIELDS:
+        return {"why": f"field {f!r} is not one of {FACT_FIELDS}"}
+    if op not in CONDITION_OPS:
+        return {"why": f"operator {op!r} is not one of {CONDITION_OPS}"}
+    if effect not in LEAVE_OPEN_EFFECTS:
+        return {"why": f"effect {effect!r} is not one of {LEAVE_OPEN_EFFECTS}"}
+    if f in STATUS_FIELDS:
+        if op not in ("==", "!="):
+            return {"why": f"a status field takes == or !=, not {op}"}
+        value: Any = str(args.get("value") or "").strip().lower()
+        if not value:
+            return {"why": "no status value"}
+    else:
+        value = _num(args.get("value"))
+        if value is None:
+            return {"why": f"value {args.get('value')!r} is not a number"}
+    met, unknown = [], []
+    for d in ctx.order:
+        if args.get("ad_id") and d.ad_id != args["ad_id"]:
+            continue
+        if args.get("scope_id") and d.scope_id != args["scope_id"]:
+            continue
+        fact = pair_fact(d, f)
+        if fact is None:
+            unknown.append(d.pair)
+        elif _OPS[op](fact, value):
+            met.append(d.pair)
+    return {"met": met, "unknown": unknown, "value": value}
+
+
+def _limit_blocks(ctx: CaseAllocation, args: Mapping[str, Any]) -> dict[tuple, tuple]:
+    """{pair: (block_usd, limit_id)} for qualifying pairs whose selected limit
+    row states a whole-block price."""
+    out = {}
+    for d in ctx.order:
+        if args.get("ad_id") and d.ad_id != args["ad_id"]:
+            continue
+        if args.get("scope_id") and d.scope_id != args["scope_id"]:
+            continue
+        lim = d.limit
+        block = lim.block_quote_usd if (lim is not None and lim.selected) else None
+        if isinstance(block, (int, float)) and block > 0:
+            out[d.pair] = (block, lim.limit_id)
+    return out
+
+
+def _test_hold(ctx: CaseAllocation, args: Mapping[str, Any]) -> dict[str, Any]:
+    """per_arm x arms + fees, cross-checked against the selected limit rows'
+    test terms (when any row prices a test)."""
+    per_arm = _num(args.get("per_arm_usd"))
+    if per_arm is None or per_arm < 0:
+        return {"why": "per_arm_usd is not a number"}
+    arms_given = args.get("arms")
+    arms = DEFAULT_ARMS if arms_given is None else _num(arms_given)
+    if arms is None or arms < 1 or arms != int(arms):
+        return {"why": f"arms {arms_given!r} is not a whole number"}
+    fees = _num(args.get("fees_usd")) if args.get("fees_usd") is not None else 0.0
+    if fees is None or fees < 0:
+        return {"why": "fees_usd is not a number"}
+    hold = per_arm * int(arms) + fees
+    hold = int(hold) if float(hold).is_integer() else round(hold, 2)
+    priced, matched = [], None
+    seen = set()
+    for d in ctx.decisions:
+        lim = d.limit
+        if lim is None or not lim.selected or lim.limit_id in seen:
+            continue
+        seen.add(lim.limit_id)
+        tt = lim.test_terms or {}
+        slot_totals = [s.get("total_usd") for s in (tt.get("slots") or {}).values()
+                       if s.get("total_usd") is not None]
+        if tt.get("per_arm_usd") is None and tt.get("setup_usd") is None and not slot_totals:
+            continue
+        priced.append(lim.limit_id)
+        ok_terms = (tt.get("per_arm_usd") is not None
+                    and abs(tt["per_arm_usd"] - per_arm) < 0.005
+                    and abs((tt.get("setup_usd") or 0) - fees) < 0.005)
+        ok_slot = any(abs(t - hold) < 0.005 for t in slot_totals)
+        if (ok_terms or ok_slot) and matched is None:
+            matched = lim.limit_id
+    if priced and matched is None:
+        return {"why": f"test price {per_arm} x {int(arms)} + {fees} = {hold} disagrees with "
+                       f"the test terms of the selected limit row(s) {priced}"}
+    return {"hold_usd": hold, "per_arm_usd": per_arm, "arms": int(arms),
+            "arms_assumed": arms_given is None, "fees_usd": fees,
+            "cross_checked_with": matched}
 
 
 def verify(plan: Mapping[str, Any], case_context: CaseAllocation) -> VerifiedPlan:

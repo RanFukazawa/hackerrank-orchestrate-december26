@@ -15,6 +15,15 @@ Modes:
   the cached readings and verdicts: the fill with validated extra rules, the
   VLM-backed creative check, template text. ``--resume`` the next day continues
   the queue (items that failed validation keep their attempts and errors).
+- ``--interpret llm|regex`` (default ``llm`` with ``--llm interpret``, ``regex``
+  with ``--llm off``): which reading of each limit reason, measurement
+  definition and audit text the core uses. ``llm`` takes the cached, validated
+  LLM reading where it agrees with the regex or its conflict is listed in
+  ``code/docs/interpret_review.md``; otherwise the regex reading. ``--llm off
+  --interpret llm`` reads the caches only (no call): the reference fill on the
+  LLM readings. Each trace records which reading was used (``readings``).
+- ``--list-models`` prints the models the key can use (a metadata request, not
+  a generation call; it does not use the daily counter).
 - ``--dry-run`` prints the planned batches, estimated tokens per batch, the
   calls per stage and the day-by-day plan, and makes no call.
 """
@@ -40,7 +49,7 @@ INTERPRET_REPORT = CODE_DIR / "evaluation" / "interpret_conflicts.md"
 
 
 def run(ds: Dataset, requests, out_csv: Path, trace_dir: Path | None, run_id: str,
-        provider=None, mode: str = MODE_OFF, table=None) -> list:
+        provider=None, mode: str = MODE_OFF, table=None, readings_source=None) -> list:
     provider = provider or BaselineCreativeProvider.from_dataset(ds)
     outputs = []
     for req in requests:
@@ -52,7 +61,8 @@ def run(ds: Dataset, requests, out_csv: Path, trace_dir: Path | None, run_id: st
                 k: e[k] for k in ("item_id", "used", "agree", "conflict", "diffs",
                                   "fallback_reason")}, "extra_rules": rules}
         outputs.append(run_case(ds, req, provider, run_id=run_id, mode=mode,
-                                extra_rules=rules, interpretation=interp))
+                                extra_rules=rules, interpretation=interp,
+                                readings_source=readings_source))
     write_csv(out_csv, [o.row for o in outputs])
     if trace_dir is not None:
         for o in outputs:
@@ -199,7 +209,24 @@ def main(argv=None) -> int:
                     help="stop after this many real calls (e.g. 1 for an approved batch)")
     ap.add_argument("--daily-cap", type=int, default=config.DAILY_CAP)
     ap.add_argument("--model", default=config.MODEL_ID)
+    ap.add_argument("--interpret", choices=["llm", "regex"], default=None,
+                    help="readings the core uses (default: llm with --llm interpret, "
+                         "regex with --llm off)")
+    ap.add_argument("--list-models", action="store_true",
+                    help="list the models the key can use and exit (no generation call)")
     args = ap.parse_args(argv)
+    if args.list_models:
+        from agent.llm.client import list_models, load_api_key
+        key = load_api_key()
+        if not key:
+            print("no GEMINI_API_KEY in the environment or .env")
+            return 2
+        for m in list_models(key):
+            print(f"{m['name']}\t{m['display_name']}\tin={m['input_token_limit']}"
+                  f"\tout={m['output_token_limit']}")
+        return 0
+    if args.interpret is None:
+        args.interpret = "llm" if args.llm == "interpret" else "regex"
     if args.llm == "full":
         ap.error("--llm full (planner and writer) is phase 6-7; use --llm off or interpret")
 
@@ -208,7 +235,12 @@ def main(argv=None) -> int:
     with Dataset(args.dataset) as ds:
         if args.dry_run:
             return dry_run(ds, args)
+        from agent import readings
         provider, table, mode = None, None, MODE_OFF
+        source = readings.RegexReadings()
+        if args.llm == "off" and args.interpret == "llm":
+            from agent.interpret.layer import InterpretationTable
+            source = readings.TableReadings(InterpretationTable.build(ds, model=args.model))
         if args.llm == "interpret":
             from agent.interpret.layer import InterpretationTable
             from agent.llm.client import LLMError
@@ -218,7 +250,8 @@ def main(argv=None) -> int:
             except LLMError as e:          # e.g. no key
                 print(f"stopped: {e}")
                 return 2
-            table = InterpretationTable.build(ds, model=args.model, fallback=info["fallback"])
+            table = InterpretationTable.build(ds, model=args.model, fallback=info["fallback"],
+                                              use_llm=args.interpret == "llm")
             table.save(CODE_DIR / "runs" / "interpretation.json")
             INTERPRET_REPORT.write_text(table.report_md(), encoding="utf-8")
             print("interpretation: " + json.dumps(table.stats()))
@@ -227,6 +260,8 @@ def main(argv=None) -> int:
                       "(after midnight America/Los_Angeles if the daily cap was reached).")
                 return 0
             provider, mode = VisionCreativeProvider(ds, model=args.model), MODE_INTERPRET
+            source = (readings.TableReadings(table) if args.interpret == "llm"
+                      else readings.RegexReadings())
 
         scored, samples = ds.requests, ds.sample_requests
         if args.cases:
@@ -240,9 +275,10 @@ def main(argv=None) -> int:
         sample_csv = CODE_DIR / "runs" / ("subset_sample_output.csv" if args.cases
                                           else "sample_output.csv")
         out = run(ds, scored, scored_csv, CODE_DIR / "traces" if traces else None,
-                  args.run_id, provider, mode, table)
+                  args.run_id, provider, mode, table, source)
         smp = run(ds, samples, sample_csv, CODE_DIR / "runs" / "traces" if traces else None,
-                  args.run_id, provider, mode, table)
+                  args.run_id, provider, mode, table, source)
+    print(f"readings: --interpret {args.interpret} ({source.name})")
     print(f"run {args.run_id}: {len(out)} scored rows -> {scored_csv}; "
           f"{len(smp)} sample rows -> {sample_csv}; {time.time() - t0:.1f}s")
     return 0

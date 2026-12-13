@@ -63,6 +63,33 @@ def load_api_key(env_file: Path = config.REPO_ROOT / ".env") -> str | None:
     return None
 
 
+def list_models(api_key: str, transport: Callable[[str, dict[str, str]], dict] | None = None
+                ) -> list[dict[str, Any]]:
+    """Models the key can use for ``generateContent`` (``GET v1beta/models``,
+    all pages). A metadata request, not a generation call: it does not use
+    the daily counter. Returns ``[{name, display_name, input_token_limit,
+    output_token_limit}]``."""
+    def http_get(url: str, headers: dict[str, str]) -> dict:
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    get = transport or http_get
+    out, token = [], None
+    while True:
+        url = f"{config.API_BASE}/models?pageSize=1000" + (f"&pageToken={token}" if token else "")
+        page = get(url, {"x-goog-api-key": api_key})
+        for m in page.get("models") or []:
+            if "generateContent" in (m.get("supportedGenerationMethods") or []):
+                out.append({"name": m.get("name", "").removeprefix("models/"),
+                            "display_name": m.get("displayName"),
+                            "input_token_limit": m.get("inputTokenLimit"),
+                            "output_token_limit": m.get("outputTokenLimit")})
+        token = page.get("nextPageToken")
+        if not token:
+            return out
+
+
 @dataclass
 class LLMResponse:
     data: Any

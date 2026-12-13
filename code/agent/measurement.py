@@ -41,6 +41,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
+from . import readings
 from .extract import extract_reference_delivery_ids
 from .loader import Dataset, Request
 from .retrieval import (Result, get_case_scopes, get_deliveries, get_outcomes,
@@ -179,12 +180,12 @@ class GateDecision:
 
 def _usable_fallback(candidates: Iterable[Row], as_of: str) -> Row | None:
     ok = [r for r in candidates if r["reported_on"] <= as_of and r["count"] is not None
-          and definition_effect(r.get("measurement_definition")) == USABLE]
+          and readings.current().definition(r.get("measurement_definition")).effect == USABLE]
     return max(ok, key=lambda r: r["reported_on"]) if ok else None
 
 
 def gate_outcome_row(row: Row, superseded: Iterable[Row], as_of: str) -> GateDecision:
-    rule = classify_definition(row.get("measurement_definition"))
+    rule = readings.current().definition(row.get("measurement_definition"))
     base = base_status(row["count"])
     common = dict(delivery_id=row["delivery_id"], event=row["event"], latest=row,
                   rule=rule.key, effect=rule.effect, base=base)

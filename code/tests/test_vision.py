@@ -243,6 +243,43 @@ class ProviderRuleTest(unittest.TestCase):
         self.assertIn("not cached", v.reason)
 
 
+class SlotWindowTest(ProviderRuleTest):
+    """v7 fix 5: with max_video_seconds, a VLM yes counts only if its timestamp
+    ends at or before that second; otherwise unclear (slot window not confirmed)."""
+
+    def test_slot_window(self):
+        req4 = Requirement("ad_limits", "x", self.T, (self.T,), max_video_seconds=4)
+        self.assertEqual(vision.requirement_hash(req4), vision.requirement_hash(self.req))
+        ad = self.ad("Learn More")
+
+        def yes(ts):
+            return {"present": YES, "evidence": "red mug", "timestamp": ts, "source": "media"}
+
+        self.assertEqual(self.provider(yes("00:00-00:04")).verdict(ad, req4).present, YES)
+        self.assertEqual(self.provider(yes("0:01 - 0:03")).verdict(ad, req4).present, YES)
+        for ts in ("00:02-00:05", None, "later"):
+            v = self.provider(yes(ts)).verdict(ad, req4)
+            self.assertEqual(v.present, UNCLEAR, ts)
+            self.assertIn(vision.SLOT_NOT_CONFIRMED, v.reason)
+        # no slot length: the timestamp is not checked
+        self.assertEqual(self.provider(yes("00:02-00:09")).verdict(ad, self.req).present, YES)
+        # a VLM no is never upgraded or changed by the slot check
+        no = {"present": NO, "evidence": "no mug", "timestamp": "00:00-00:02", "source": "media"}
+        self.assertEqual(self.provider(no).verdict(ad, req4).present, NO)
+
+    def test_requirements_carry_the_regex_slot_length(self):
+        from agent.creative import pair_requirements
+        from agent.limits import select_limit
+        reason = ("Signed placement clearance. The opening must show the red mug in a "
+                  "maximum 4-second slot.")
+        row = {"limit_id": "ad-limit_1", "scope_id": "s1", "ad_id": "ad_1",
+               "max_spend_usd": 50, "remaining_capacity": None, "reported_on": "2026-01-01",
+               "effective_on": "2026-01-01", "reason": reason}
+        sel = select_limit([row], "s1", "ad_1", "2026-02-01", "2026-02-01")
+        reqs = pair_requirements("syn_1", "Synthetic.", sel)
+        self.assertEqual([r.max_video_seconds for r in reqs], [4])
+
+
 class InterpretPathTest(unittest.TestCase):
     """The R45 scored path: cached VLM verdicts release creative-blocked pairs,
     and checkable extra rules reach the verifier as accepted deviations."""
