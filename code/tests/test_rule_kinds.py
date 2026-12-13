@@ -211,13 +211,60 @@ class VerifierKindsTest(unittest.TestCase):
         self.assertEqual(vp.as_set(), {("ad_1", "s1", 60), ("ad_3", "s3", 90)})
 
     def test_hold_all(self):
+        # holds on every eligible pair ($8, $10, $11 per outcome all >= 8) -> budget held
+        vp = self.run_rules(self.lo(field="primary.value", op=">=", value="8",
+                                    effect="hold_all"))
+        a = vp.rules_applied[0]
+        self.assertTrue(a["held_all"])
+        self.assertEqual(a["checked_on"], "every eligible pair")
+        self.assertEqual((vp.allocations, vp.unallocated), ([], 150))
+        # holds on one pair only (ad_3 at $11): not "every", so nothing is held
         vp = self.run_rules(self.lo(field="primary.value", op=">=", value="11",
                                     effect="hold_all"))
-        self.assertTrue(vp.rules_applied[0]["held_all"])
-        self.assertEqual((vp.allocations, vp.unallocated), ([], 150))
+        self.assertFalse(vp.rules_applied[0]["held_all"])
+        self.assertEqual(vp.rules_applied[0]["met"], [["ad_3", "s3"]])
+        self.assertEqual(vp.as_set(), self.ref)
         vp = self.run_rules(self.lo(field="spend_usd", op=">", value="1000", effect="hold_all"))
         self.assertEqual(vp.as_set(), self.ref)
         self.assertEqual(vp.rules_applied[0]["met"], [])
+
+    def test_hold_all_neither_positive(self):
+        # "leave the budget unallocated if neither offers positive net value",
+        # as the model encodes it: hold_all, primary.value <= 0, target all
+        req = request(objective="net_value", budget=100)
+        rule = {"id": "r0", **self.lo(field="primary.value", op="<=", value="0",
+                                      effect="hold_all", target="all")}
+
+        def run(d):
+            ctx = case(req, d, [rule])
+            return verify(rules_plan(ctx), ctx)
+        neg = decision(pair("ad_1", "s1", objective="net_value", value=-5.0), req, scope_cap=80)
+        pos = decision(pair("ad_2", "s2", objective="net_value", value=30.0), req, scope_cap=80)
+        # one positive, one negative: the negative one meets "<= 0", but not every
+        # eligible pair does -> no hold; the positive option is funded
+        vp = run([neg, pos])
+        a = vp.rules_applied[0]
+        self.assertEqual((a["held_all"], a["met"]), (False, [["ad_1", "s1"]]))
+        self.assertEqual(vp.as_set(), {("ad_2", "s2", 80)})
+        # neither positive (both non-qualifying): every eligible pair meets it -> held
+        zero = decision(pair("ad_2", "s2", objective="net_value", value=0.0), req, scope_cap=80)
+        vp = run([neg, zero])
+        a = vp.rules_applied[0]
+        self.assertEqual((a["held_all"], sorted(a["met"])),
+                         (True, [["ad_1", "s1"], ["ad_2", "s2"]]))
+        self.assertEqual((vp.allocations, vp.unallocated), ([], 100))
+        # an ineligible scope and a peer ad are not options: ignored
+        inel = decision(pair("ad_3", "s9", objective="net_value", value=99.0, eligible=False),
+                        req)
+        peer = decision(pair("ad_8", "s1", objective="net_value", value=99.0), req,
+                        campaign="other_campaign")
+        vp = run([neg, zero, inel, peer])
+        self.assertTrue(vp.rules_applied[0]["held_all"])
+        # an unknown fact (pending) on an eligible pair: not known to hold -> no hold
+        pend = decision(pair("ad_4", "s4", objective="net_value", p_status="pending"), req)
+        vp = run([neg, zero, pend])
+        a = vp.rules_applied[0]
+        self.assertEqual((a["held_all"], a["unknown"]), (False, [["ad_4", "s4"]]))
 
     def test_subject_and_target_differ(self):
         # "fund ad_3 only if ad_2's count is zero": checked on ad_2, applied to ad_3
@@ -326,6 +373,78 @@ class VerifierKindsTest(unittest.TestCase):
                             {"kind": "max_options", "args": {"n": 2}})
         self.assertEqual(vp.as_set(), {("ad_1", "s1", 60), ("ad_2", "s2", 50)})
 
+    def blocks_case(self, objective="max_confirmed_outcomes", budget=160, b_spend=150,
+                    b_outcomes=11, b_value=None, a_value=None, b_block=150, extra=()):
+        """Two signed blocks: ad_1 ranks first (10 per $100) with a $71 block,
+        ad_2 ranks second (11 / 150 = 7.3 per $100) with a $150 block."""
+        req = request(objective=objective, budget=budget)
+        kw_a = {"value": a_value} if a_value is not None else {}
+        kw_b = {"value": b_value} if b_value is not None else {}
+        d = [decision(pair("ad_1", "s1", spend=100, outcomes=10, objective=objective, **kw_a),
+                      req, lim=limit("ad_1", "s1", 200, reason="Signed indivisible booking "
+                                                               "for the next flight: $71 total.")),
+             decision(pair("ad_2", "s1", spend=b_spend, outcomes=b_outcomes,
+                           objective=objective, **kw_b),
+                      req, lim=limit("ad_2", "s1", 200, reason="Signed indivisible booking for "
+                                     f"the next flight: ${b_block} total."))]
+        rules = [{"id": "r0", "kind": "block_quote", "args": {}},
+                 {"id": "r1", "kind": "max_options", "args": {"n": 1}}, *extra]
+        ctx = case(req, d, rules)
+        return ctx, verify(rules_plan(ctx), ctx)
+
+    def test_max_options_among_blocks_maximizes_projected_outcomes(self):
+        ctx, vp = self.blocks_case()
+        self.assertEqual([d.ad_id for d in ctx.order], ["ad_1", "ad_2"])
+        mo = next(a for a in vp.rules_applied if a["kind"] == "max_options")
+        self.assertEqual(mo["selection"], "projected_objective")
+        bc = mo["block_choice"]
+        # $71 / $100 x 10 = 7.1 -> 7; $150 / $150 x 11 = 11
+        self.assertEqual({tuple(b["pair"]): b["projected"] for b in bc["blocks"]},
+                         {("ad_1", "s1"): 7, ("ad_2", "s1"): 11})
+        self.assertEqual((bc["chosen"], bc["chosen_total"]), ([["ad_2", "s1"]], 11))
+        self.assertEqual(vp.as_set(), {("ad_2", "s1", 150)})
+        self.assertEqual(vp.unallocated, 10)
+
+    def test_max_options_among_blocks_tie_goes_to_rank_order(self):
+        # ad_2: $150 / $214.29 x 10 = 7.0 -> 7, the same as ad_1 -> rank order (ad_1)
+        ctx, vp = self.blocks_case(b_spend=214.29, b_outcomes=10)
+        mo = next(a for a in vp.rules_applied if a["kind"] == "max_options")
+        self.assertEqual(mo["block_choice"]["chosen_total"], 7)
+        self.assertEqual(vp.as_set(), {("ad_1", "s1", 71)})
+
+    def test_max_options_among_blocks_must_fit(self):
+        # $120 budget: the $150 block cannot be booked, so the $71 one is kept
+        ctx, vp = self.blocks_case(budget=120)
+        mo = next(a for a in vp.rules_applied if a["kind"] == "max_options")
+        cands = {tuple(map(tuple, c["pairs"])): c["fits"] for c in mo["block_choice"]["candidates"]}
+        self.assertEqual(cands, {(("ad_1", "s1"),): True, (("ad_2", "s1"),): False})
+        self.assertEqual(vp.as_set(), {("ad_1", "s1", 71)})
+        # n = 2 with both fitting ($230 budget): the cap does not bind, both booked
+        ctx, vp = self.blocks_case(budget=230, extra=[{"id": "r2", "kind": "max_options",
+                                                        "args": {"n": 2}}])
+        self.assertEqual(vp.as_set(), {("ad_2", "s1", 150)})      # n = 1 still wins
+
+    def test_max_options_among_blocks_net_value_and_cost_per_outcome(self):
+        # net_value: projected net = block / spend x net. ad_1 $71 / $100 x $40 = 28.4;
+        # ad_2 $150 / $150 x $45 = 45 -> ad_2 (ranked second: 0.3 vs 0.4 per dollar)
+        ctx, vp = self.blocks_case(objective="net_value", a_value=40.0, b_value=45.0)
+        self.assertEqual([d.ad_id for d in ctx.order], ["ad_1", "ad_2"])
+        bc = next(a for a in vp.rules_applied if a["kind"] == "max_options")["block_choice"]
+        self.assertEqual({tuple(b["pair"]): b["projected"] for b in bc["blocks"]},
+                         {("ad_1", "s1"): 28.4, ("ad_2", "s1"): 45})
+        self.assertEqual(vp.as_set(), {("ad_2", "s1", 150)})
+        # cost_per_outcome: projected outcomes, as for max_confirmed_outcomes
+        ctx, vp = self.blocks_case(objective="cost_per_outcome")
+        self.assertEqual(vp.as_set(), {("ad_2", "s1", 150)})
+
+    def test_max_options_mixed_blocks_keeps_rank_order(self):
+        # only one of the two pairs is a fixed block: rank order as before
+        vp = self.run_rules({"kind": "block_quote", "args": {}},
+                            {"kind": "max_options", "args": {"n": 1}})
+        mo = next(a for a in vp.rules_applied if a["kind"] == "max_options")
+        self.assertEqual((mo["selection"], mo["kept"]), ("rank_order", [["ad_1", "s1"]]))
+        self.assertNotIn("block_choice", mo)
+
     def test_max_options_malformed_refused(self):
         for n in (0, -1, 1.5, "two", None, True):
             vp = self.run_rules({"kind": "max_options", "args": {"n": n}})
@@ -358,6 +477,42 @@ class VerifierKindsTest(unittest.TestCase):
             "field": "primary.status", "op": "==", "value": "pending", "target_ad_id": "ad_4"}})
         self.assertTrue(vp.recommend_inputs[0]["holds"])
         self.assertEqual(vp.as_set(), self.ref)
+
+    def test_recommend_if_reads_the_eligible_scope(self):
+        # "the current cohort": the subject has an eligible pair with a settled 0
+        # (CPO undefined: status unavailable, reason "zero outcomes") and an
+        # ineligible pair with 10. No scope_id -> the eligible pair is read
+        zero = pair("ad_4", "s4", spend=30, outcomes=1)
+        zero.qualifying_outcomes, zero.primary.value = 0, None
+        zero.primary.status, zero.primary.reason = "unavailable", "zero outcomes"
+        self.d.append(decision(zero, self.req))
+        self.d.append(decision(pair("ad_4", "s9", spend=80, outcomes=10, eligible=False),
+                               self.req))
+        args = {"field": "qualifying_outcomes", "op": "==", "value": "0", "target_ad_id": "ad_4"}
+        vp = self.run_rules({"kind": "recommend_if", "args": args})
+        self.assertEqual(vp.rules_refused, [])
+        a = vp.rules_applied[0]
+        self.assertEqual((a["holds"], a["met"], a["read_on"]),
+                         (True, [["ad_4", "s4"]], "its pair in an eligible scope"))
+        self.assertEqual(vp.recommend_inputs[0]["holds"], True)
+        self.assertEqual(vp.as_set(), self.ref)
+        # the settled 0 is known even if the count were left null
+        zero.qualifying_outcomes = None
+        self.assertTrue(self.run_rules({"kind": "recommend_if", "args": args}
+                                       ).recommend_inputs[0]["holds"])
+        # a pending count in the eligible scope stays unknown
+        self.d[3] = decision(pair("ad_4", "s4", p_status="pending"), self.req)
+        a = self.run_rules({"kind": "recommend_if", "args": args}).rules_applied[0]
+        self.assertEqual((a["holds"], a["unknown"]), (None, [["ad_4", "s4"]]))
+        self.assertEqual(a["facts"][0]["primary_status"], "pending")
+        # two eligible pairs: still not exactly one -> refused
+        self.d.append(decision(pair("ad_4", "s5", spend=30, outcomes=3, s_value=12,
+                                    meets=False), self.req))
+        vp = self.run_rules({"kind": "recommend_if", "args": args})
+        self.assertIn("not exactly one", vp.rules_refused[0]["why"])
+        # an explicit scope_id still wins
+        vp = self.run_rules({"kind": "recommend_if", "args": {**args, "scope_id": "s9"}})
+        self.assertEqual(vp.rules_applied[0]["holds"], False)
 
     def test_recommend_if_malformed_refused(self):
         for args in ({"field": "qualifying_outcomes", "op": "==", "value": "0"},
@@ -441,6 +596,56 @@ class VerifierKindsTest(unittest.TestCase):
         self.assertNotIn("ad_2", {a["ad_id"] for a in vp.allocations})
 
 
+class BlockQuoteSpanTest(unittest.TestCase):
+    """block_quote without a limit-row price: the span's one dollar amount."""
+
+    def run_case(self, question, span, limits=(None, None), args=None):
+        req = request(objective="net_value", budget=125, question=question)
+        d = [decision(pair("ad_09", "s1", spend=100, objective="net_value", value=60.0), req,
+                      lim=limits[0]),
+             decision(pair("ad_11", "s1", spend=100, objective="net_value", value=40.0), req,
+                      lim=limits[1]),
+             decision(pair("ad_12", "s2", spend=100, objective="net_value", value=30.0), req)]
+        ctx = case(req, d, [{"id": "r0", "kind": "block_quote", "span": span,
+                             "args": args or {}}])
+        return verify(rules_plan(ctx), ctx)
+
+    Q = ("We can run one more $90 block for Target. The signed terms are $22 per unit for "
+         "ad_09 and $25 for ad_11.")
+
+    def test_span_amount_for_the_named_ads(self):
+        vp = self.run_case(self.Q, "We can run one more $90 block for Target.")
+        blocks = vp.rules_applied[0]["blocks"]
+        self.assertEqual([(b["pair"], b["block_usd"], b["source"]) for b in blocks],
+                         [(["ad_09", "s1"], 90, "rule span"), (["ad_11", "s1"], 90, "rule span")])
+        # ad_09 books its $90 block; ad_11's $90 does not fit the $35 left; ad_12
+        # (not named, no block) takes the rest
+        self.assertEqual(vp.as_set(), {("ad_09", "s1", 90), ("ad_12", "s2", 35)})
+
+    def test_span_amount_for_every_pair_when_no_ad_is_named(self):
+        vp = self.run_case("We can run one more $90 block.", "one more $90 block")
+        self.assertEqual(len(vp.rules_applied[0]["blocks"]), 3)
+        self.assertEqual(vp.rules_applied[0]["blocks"][0]["for"],
+                         "every qualifying pair (no ad named)")
+
+    def test_limit_row_price_wins(self):
+        lim = limit("ad_09", "s1", 200, reason="Signed indivisible booking for the next "
+                                               "flight: $50 total.")
+        vp = self.run_case(self.Q, "one more $90 block", limits=(lim, None))
+        by = {tuple(b["pair"]): b for b in vp.rules_applied[0]["blocks"]}
+        self.assertEqual((by[("ad_09", "s1")]["block_usd"], by[("ad_09", "s1")]["limit_id"]),
+                         (50, "ad-limit_ad_09_s1"))
+        self.assertEqual(by[("ad_11", "s1")]["block_usd"], 90)
+
+    def test_refused_without_exactly_one_amount(self):
+        for span in ("The booking options are fixed and cannot be prorated.",
+                     "a $60 block or a $90 block"):
+            vp = self.run_case(self.Q, span)
+            self.assertEqual(len(vp.rules_refused), 1, span)
+            self.assertIn("dollar amount", vp.rules_refused[0]["why"])
+            self.assertEqual(vp.rules_applied, [])
+
+
 class AppliedRulesReportTest(unittest.TestCase):
     def test_report_lists_rule_span_args_and_change(self):
         from types import SimpleNamespace
@@ -462,6 +667,27 @@ class AppliedRulesReportTest(unittest.TestCase):
         self.assertIn("ad_2/s2 40→0", md)          # rule effect and vs --llm off
         self.assertIn("## Refused", md)
         self.assertIn("No question rule was applied", report_md([]))
+
+    def test_report_explains_recommend_if_and_min_outcomes(self):
+        from types import SimpleNamespace
+        from evaluation.applied_rules import report_md
+        req = request(budget=100)
+        d = [decision(pair("ad_1", "s1", spend=80, outcomes=10), req, scope_cap=60),
+             decision(pair("ad_2", "s2", p_status="pending"), req)]
+        rules = [{"id": "q_x#1", "kind": "min_outcomes", "span": "at least 9",
+                  "args": {"min_outcomes": 9}},
+                 {"id": "q_x#2", "kind": "recommend_if", "span": "only if zero",
+                  "args": {"field": "qualifying_outcomes", "op": "==", "value": "0",
+                           "target_ad_id": "ad_2"}}]
+        ctx = case(req, d, rules)
+        out = SimpleNamespace(verified=verify(rules_plan(ctx), ctx), allocation=ctx,
+                              row={"case_id": "syn_1"})
+        md = report_md([out])
+        self.assertIn("## recommend_if facts", md)
+        self.assertIn("unknown: ad_2/s2 pending", md)
+        self.assertIn("## min_outcomes: eligible pairs below N", md)
+        self.assertIn("| syn_1 | 9 | ad_1/s1 10 | ad_2/s2 q=None [primary_not_confirmed] | 0 |",
+                      md)
 
 
 if __name__ == "__main__":

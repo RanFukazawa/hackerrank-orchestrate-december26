@@ -11,11 +11,22 @@ The change is shown two ways:
   ``--llm off`` (catalog-only creative check, regex readings, no rules). This
   also picks up VLM and reading changes that are not caused by the rule.
 
+Two more sections explain rules that changed nothing:
+
+- **recommend_if facts**: for every recommend_if rule (applied or refused),
+  the subject pair(s) read, their fact and primary status, and the result
+  (holds / does not hold / unknown and why);
+- **min_outcomes**: for every applied min_outcomes rule, each eligible pair
+  (campaign ad, eligible scope) below N with its reason codes, so an empty
+  exclusion list can be checked (the rule excludes qualifying pairs only).
+
 This is a report, not agent code, so case IDs appear here.
 """
 from __future__ import annotations
 
 from typing import Any, Iterable
+
+from agent.verifier import eligible_option, pair_fact
 
 
 def _alloc(rows: Iterable[dict[str, Any]]) -> dict[tuple[str, str], int]:
@@ -74,7 +85,78 @@ def report_md(outputs, off_allocations: dict[str, dict] | None = None) -> str:
                   "|---|---|---|---|---|"]
         lines += [f"| {c} | `{i}` | {k} | {_cell(s)} | {_cell(w)} |"
                   for c, i, k, s, w in refused]
+    lines += _recommend_section(outputs) + _min_outcomes_section(outputs)
     return "\n".join(lines) + "\n"
+
+
+def _pair_txt(d, field: str = "qualifying_outcomes") -> str:
+    m = d.metrics
+    st = m.primary.status + (f" ({m.primary.reason})" if m.primary.reason
+                             and m.primary.status != "confirmed" else "")
+    return (f"{d.ad_id}/{d.scope_id} {'eligible' if m.eligible else 'ineligible'} scope: "
+            f"{field}={pair_fact(d, field)}, primary {st}")
+
+
+def _recommend_section(outputs) -> list[str]:
+    rows = []
+    for o in outputs:
+        vp, ctx = o.verified, o.allocation
+        applied = {a["rule"]: a for a in vp.rules_applied if a["kind"] == "recommend_if"}
+        refused = {a["rule"]: a for a in vp.rules_refused if a.get("kind") == "recommend_if"}
+        for r in ctx.extra_rules:
+            if r.get("kind") != "recommend_if":
+                continue
+            args, a = r.get("args") or {}, applied.get(r["id"])
+            subject = args.get("subject_ad_id") or args.get("target_ad_id")
+            pairs = "; ".join(_pair_txt(d, args.get("field", "qualifying_outcomes"))
+                              for d in ctx.decisions if d.ad_id == subject)
+            if a is None:
+                result = f"refused: {refused.get(r['id'], {}).get('why', 'not cited')}"
+            elif a["holds"] is None:
+                why = "; ".join(f"{f['pair'][0]}/{f['pair'][1]} {f['primary_status']}"
+                                + (f" ({f['primary_reason']})" if f["primary_reason"] else "")
+                                for f in a["facts"] if f["fact"] is None)
+                result = f"unknown: {why}"
+            else:
+                result = ("holds" if a["holds"] else "does not hold") + f" (read on {a['read_on']})"
+            rows.append(f"| {o.row['case_id']} | `{r['id'].split('#')[0]}` | "
+                        f"{args.get('target_ad_id')} | `{args.get('field')} {args.get('op')} "
+                        f"{args.get('value')}` | {_cell(pairs)} | {_cell(result)} |")
+    if not rows:
+        return []
+    return ["", "## recommend_if facts", "",
+            "Every recommend_if rule of the run: the subject's pairs (the rule reads the one "
+            "in an eligible scope when no scope is given) and the result. Never changes the "
+            "fill.", "", "| case | question item | target | condition | subject pairs | result |",
+            "|---|---|---|---|---|---|", *rows]
+
+
+def _min_outcomes_section(outputs) -> list[str]:
+    rows = []
+    for o in outputs:
+        ctx = o.allocation
+        for a in o.verified.rules_applied:
+            if a["kind"] != "min_outcomes":
+                continue
+            n = a["min_outcomes"]
+            below = [d for d in ctx.decisions if eligible_option(d)
+                     and ((pair_fact(d, "qualifying_outcomes") is None)
+                          or pair_fact(d, "qualifying_outcomes") < n)]
+            qual = ", ".join(f"{d.ad_id}/{d.scope_id} {d.metrics.qualifying_outcomes}"
+                             for d in ctx.order)
+            txt = "; ".join(f"{d.ad_id}/{d.scope_id} q={pair_fact(d, 'qualifying_outcomes')} "
+                            f"[{', '.join(d.reasons) or 'qualifies'}]" for d in below)
+            rows.append(f"| {o.row['case_id']} | {n} | {qual or 'none'} | {txt or 'none'} | "
+                        f"{len(a['excluded'])} |")
+    if not rows:
+        return []
+    return ["", "## min_outcomes: eligible pairs below N", "",
+            "The rule excludes qualifying pairs with fewer than N confirmed outcomes. For each "
+            "applied rule: the qualifying pairs with their counts, and every eligible pair "
+            "(campaign ad, eligible scope) below N or with an unknown count, with the reason "
+            "codes that already keep it out of the fill.", "",
+            "| case | N | qualifying pairs (count) | eligible pairs below N [reason codes] "
+            "| excluded |", "|---|---|---|---|---|", *rows]
 
 
 def _cell(x: Any) -> str:

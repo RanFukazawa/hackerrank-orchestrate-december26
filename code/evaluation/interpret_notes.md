@@ -22,3 +22,25 @@ Follow-ups, not done: if the limit prompt changes (version 2), it should give
 `setup_usd: 0` for "no setup charge", leave provisional or unconfirmed quotes
 empty, and leave multi-slot notes to the slot parser. A schema with a slots
 field would let the LLM read them.
+
+## interpret_question (gemini-3.8-flash, interpret_question/4): A1 encoded as hold_all
+
+"Use at most one and leave the budget unallocated if neither offers positive
+net value." (and "leave the money open if neither has positive value"; 10
+scored requests). The prompt asks for `require`, `primary.value > 0` (the model
+never negates a condition: "leave open unless X" = require X). The model
+instead flipped the condition and returned `effect: hold_all`, `field:
+primary.value`, `op: <=`, `value: 0`, mostly with `target: all`. The readings
+validate (the span holds "positive"; the schema cannot tell `> 0` from its
+negation), so they are used as given.
+
+The two encodings agree only if `hold_all` means "the condition holds on every
+option". The verifier used to fire `hold_all` when the condition held on *any*
+pair it checked, which would hold the whole budget as soon as one option had a
+net value of 0 or less. It was harmless because only qualifying pairs were
+checked and those all have net > 0 (`net_not_positive` already excludes the
+rest). The verifier now checks `hold_all` on every eligible pair (qualifying or
+not) and holds only if all of them meet the condition. On the scored run the 10
+rules hold nothing (every eligible option is net-positive) and no allocation
+changes. Not a prompt fix: the reading is acceptable once `hold_all` is read
+as "every".

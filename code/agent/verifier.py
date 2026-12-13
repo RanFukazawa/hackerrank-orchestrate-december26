@@ -27,7 +27,9 @@ kind                args                                         effect
                                                                  whose selected limit row
                                                                  states one
                                                                  (``block_quote_usd``),
-                                                                 or nothing
+                                                                 else the one dollar
+                                                                 amount of the rule's span
+                                                                 (see below), or nothing
 ``leave_open_if``   ``{"field", "op", "value", "effect",         evaluate the condition on
                     "subject_ad_id"?, "target"?,                 the subject's facts and
                     "scope_id"?}``                               apply the effect to the
@@ -39,11 +41,14 @@ kind                args                                         effect
                                                                  limit rows' test terms,
                                                                  compared with budget -
                                                                  rollout (``test_inputs``)
-``max_options``     ``{"n"}``                                    keep the first n
-                                                                 qualifying pairs in rank
-                                                                 order not excluded by
-                                                                 another rule; exclude the
-                                                                 rest (smallest n wins)
+``max_options``     ``{"n"}``                                    keep at most n qualifying
+                                                                 pairs not excluded by
+                                                                 another rule: the first n
+                                                                 in rank order, or among
+                                                                 fixed blocks the subset
+                                                                 with the best projected
+                                                                 total (see below);
+                                                                 smallest n wins
 ``recommend_if``    ``{"field", "op", "value",                   no change to the fill:
                     "target_ad_id", "subject_ad_id"?,            the condition on the
                     "scope_id"?}``                               subject's facts (default
@@ -61,7 +66,10 @@ kind                args                                         effect
   does not meet it, so the pair is not funded; it is listed as ``unknown``.
 - ``exclude_pair``: pairs that meet the condition are not funded ("unless X",
   "not if X"); a null fact leaves the pair in and is listed as ``unknown``.
-- ``hold_all``: the whole budget stays unallocated if the condition holds.
+- ``hold_all``: the whole budget stays unallocated if the condition holds on
+  **every** eligible pair ("neither offers X"): every campaign ad in an
+  eligible scope, qualifying or not. A null fact is not a hold, so one
+  unknown pair keeps the budget in play (it is listed as ``unknown``).
 
 The condition is checked on ``subject_ad_id``'s facts (any of its pairs,
 qualifying or not; refused if they disagree, unless ``scope_id`` narrows them)
@@ -70,8 +78,31 @@ each qualifying pair itself. ``test_price`` without ``arms`` assumes a two-arm
 comparison and records that; it is refused when a selected limit row prices the
 test differently. Its cost is never subtracted from the budget (§2.1, R29):
 ``VerifiedPlan.test_inputs`` carries it with ``available_for_test_usd`` =
-budget - rollout for ``test_shortfall``. The block amount of ``block_quote``
-always comes from the limit row, never from the question.
+budget - rollout for ``test_shortfall``.
+
+``block_quote`` block amounts: a pair's selected limit row price
+(``block_quote_usd``) always wins. A qualifying pair without one takes the
+rule's verified span price when that span holds exactly one dollar amount
+("one more $125 block"): for the pairs of the ads the question names, or
+every qualifying pair if it names none. Otherwise the pair has no block; no
+block at all refuses the rule.
+
+``max_options`` among fixed blocks (judgment; no worked sample covers it):
+when every pair the cap would choose from is a fixed ``block_quote`` block,
+rank order (a per-dollar rate) is the wrong test, because whole blocks cannot
+be split. The cap then keeps the subset of at most n blocks that fits the
+fill (budget, scope and ad caps, holds) and maximizes the projected objective
+total: projected outcomes = floor(block / historical spend x qualifying
+outcomes) for ``max_confirmed_outcomes`` and ``cost_per_outcome``; projected
+net = block / historical spend x historical net for ``net_value``. Ties go to
+rank order. The projections are recorded in ``rules_applied``.
+
+``recommend_if`` subject: with no ``scope_id`` and several subject pairs, the
+subject's pairs in eligible scopes of the case are read ("the current
+cohort"); the rule is refused only if that is still not exactly one pair. A
+settled report with 0 qualifying outcomes (primary reason ``zero outcomes``:
+the count is known, only the cost per outcome is undefined) is a known 0; a
+pending count stays unknown.
 
 Steps:
 
@@ -93,8 +124,11 @@ corrected / rejected / overridden / accepted_deviation.
 """
 from __future__ import annotations
 
+import itertools
 import math
+import re
 from dataclasses import dataclass, field
+from fractions import Fraction
 from typing import Any, Mapping
 
 from .allocator import BUDGET_HOLD, CaseAllocation, FillResult, money
@@ -192,17 +226,18 @@ def _rule_effects(ctx: CaseAllocation, rule_ids: list[str]
             holds[BUDGET_HOLD] = holds.get(BUDGET_HOLD, 0) + x
             applied.append({"rule": rid, "kind": kind, "amount_usd": x})
         elif kind == "block_quote":
-            blocks = _limit_blocks(ctx, args)
+            blocks, span_note = _blocks(ctx, args, rule.get("span"))
             if not blocks:
                 refused.append({"rule": rid, "kind": kind,
                                 "why": "no qualifying pair has a selected limit row that states "
-                                       "a block quote"})
+                                       "a block quote" + (f", and {span_note}" if span_note
+                                                          else "")})
                 continue
-            for pair, (block, limit_id) in blocks.items():
+            for pair, (block, _) in blocks.items():
                 fixed[pair] = block
             applied.append({"rule": rid, "kind": kind,
-                            "blocks": [{"pair": list(p), "block_usd": b, "limit_id": lid}
-                                       for p, (b, lid) in blocks.items()]})
+                            "blocks": [{"pair": list(p), "block_usd": b, **src}
+                                       for p, (b, src) in blocks.items()]})
         elif kind == "leave_open_if":
             res = _condition(ctx, args)
             if "why" in res:
@@ -218,7 +253,9 @@ def _rule_effects(ctx: CaseAllocation, rule_ids: list[str]
                             "met": [list(p) for p in res["met"]],
                             "unknown": [list(p) for p in res["unknown"]],
                             "excluded": [list(p) for p in res["excluded"]],
-                            "held_all": res["hold_all"]})
+                            "held_all": res["hold_all"],
+                            **({"checked_on": res["checked_on"]} if "checked_on" in res
+                               else {})})
         elif kind == "max_options":
             n = args.get("n")
             if isinstance(n, bool) or not isinstance(n, (int, float)) or n < 1 or n != int(n):
@@ -241,16 +278,27 @@ def _rule_effects(ctx: CaseAllocation, rule_ids: list[str]
                 continue
             applied.append({"rule": rid, "kind": kind, **res})
     if caps:
-        # max_options: keep the first n qualifying pairs in rank order that no other
-        # rule excluded; the smallest n wins when several are cited
+        # max_options: keep at most n qualifying pairs that no other rule excluded
+        # (the smallest n wins when several are cited): the first n in rank order,
+        # or, when all of them are fixed blocks, the best-projecting subset
         n = min(c[1] for c in caps)
         open_pairs = [d.pair for d in ctx.order if d.pair not in exclusions]
-        kept, dropped = open_pairs[:n], open_pairs[n:]
+        sel = None
+        if len(open_pairs) > n and all(p in fixed for p in open_pairs):
+            sel = _choose_blocks(ctx, open_pairs, n, fixed, holds, exclusions)
+        if sel is not None and sel.get("kept") is not None:
+            kept = sel["kept"]
+            dropped = [p for p in open_pairs if p not in kept]
+        else:
+            kept, dropped = open_pairs[:n], open_pairs[n:]
         exclusions.update(dropped)
         for rid, k in caps:
             applied.append({"rule": rid, "kind": "max_options", "n": k, "n_used": n,
+                            "selection": "rank_order" if sel is None or sel.get("kept") is None
+                            else "projected_objective",
                             "kept": [list(p) for p in kept],
-                            "excluded": [list(p) for p in dropped]})
+                            "excluded": [list(p) for p in dropped],
+                            **({"block_choice": sel["record"]} if sel else {})})
     return exclusions, holds, fixed, applied, refused
 
 
@@ -266,12 +314,13 @@ def _recommend(ctx: CaseAllocation, args: Mapping[str, Any]) -> dict[str, Any]:
     if not any(d.ad_id == target for d in ctx.decisions):
         return {"why": f"target {target!r} is not an ad of this case"}
     subject = args.get("subject_ad_id") or target
-    sh = _subject_holds(ctx, c, subject, args.get("scope_id"))
+    sh = _subject_holds(ctx, c, subject, args.get("scope_id"), eligible_scope=True)
     if "why" in sh:
         return sh
     return {"holds": sh["holds"], "subject": subject, "target": target, "field": c["field"],
             "op": c["op"], "value": c["value"], "met": [list(p) for p in sh["met"]],
-            "unknown": [list(p) for p in sh["unknown"]]}
+            "unknown": [list(p) for p in sh["unknown"]], "read_on": sh["read_on"],
+            "facts": sh["facts"]}
 
 
 def _num(x: Any) -> float | None:
@@ -288,7 +337,10 @@ def _num(x: Any) -> float | None:
 def pair_fact(d, field_name: str) -> Any:
     """One :data:`FACT_FIELDS` value of a pair decision."""
     m = d.metrics
-    return {"qualifying_outcomes": m.qualifying_outcomes, "primary.status": m.primary.status,
+    q = m.qualifying_outcomes
+    if q is None and m.primary.status != "pending" and m.primary.reason == "zero outcomes":
+        q = 0           # a settled report of 0: the count is known, only the CPO is undefined
+    return {"qualifying_outcomes": q, "primary.status": m.primary.status,
             "primary.value": m.primary.value, "secondary.status": m.secondary.status,
             "secondary.value": m.secondary.value, "spend_usd": m.spend_usd}[field_name]
 
@@ -318,24 +370,39 @@ def _parse_condition(args: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _subject_holds(ctx: CaseAllocation, cond: Mapping[str, Any], subject: str,
-                   scope: str | None) -> dict[str, Any]:
+                   scope: str | None, eligible_scope: bool = False) -> dict[str, Any]:
     """The condition read once on ``subject``'s facts (any of its pairs,
     qualifying or not; ``scope`` narrows them): {holds: True / False / None
-    (unknown), pairs, met, unknown}, or {"why"}."""
+    (unknown), pairs, met, unknown, read_on, facts}, or {"why"}.
+
+    ``eligible_scope`` (recommend_if): with no ``scope`` and several subject
+    pairs, read only the subject's pairs in eligible scopes, and refuse unless
+    that leaves exactly one."""
     subj = [d for d in ctx.decisions if d.ad_id == subject and (not scope or d.scope_id == scope)]
     if not subj:
         return {"why": f"subject {subject!r} has no pair in this case"}
-    res = {}
+    read_on = f"scope {scope}" if scope else ("its only pair" if len(subj) == 1 else "all pairs")
+    if eligible_scope and not scope and len(subj) > 1:
+        el = [d for d in subj if d.metrics.eligible]
+        if len(el) != 1:
+            return {"why": f"subject {subject!r} has {len(el)} pairs in eligible scopes "
+                           f"({sorted(d.pair for d in el)}), not exactly one; give scope_id"}
+        subj, read_on = el, "its pair in an eligible scope"
+    res, facts = {}, []
     for d in subj:
         fact = pair_fact(d, cond["field"])
         res[d.pair] = None if fact is None else bool(_OPS[cond["op"]](fact, cond["value"]))
+        facts.append({"pair": list(d.pair), "fact": fact, "eligible": d.metrics.eligible,
+                      "primary_status": d.metrics.primary.status,
+                      "primary_reason": d.metrics.primary.reason})
     known = {v for v in res.values() if v is not None}
     if len(known) > 1:
         return {"why": f"the condition differs across the subject's pairs {sorted(res)}; "
                        "give scope_id"}
     return {"holds": None if None in res.values() else known.pop(), "pairs": list(res),
             "met": [p for p, v in res.items() if v is True],
-            "unknown": [p for p, v in res.items() if v is None]}
+            "unknown": [p for p, v in res.items() if v is None],
+            "read_on": read_on, "facts": facts}
 
 
 def _condition(ctx: CaseAllocation, args: Mapping[str, Any]) -> dict[str, Any]:
@@ -374,13 +441,23 @@ def _condition(ctx: CaseAllocation, args: Mapping[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {"value": value, "subject": subject or "each pair",
                            "target": target or ("subject" if subject else "each pair")}
     if not subject:
-        pool = [d for d in ctx.order
+        # require / exclude_pair act on each qualifying pair; hold_all ("neither
+        # offers X") reads every eligible pair, qualifying or not
+        base = [d for d in ctx.decisions if eligible_option(d)] if effect == "hold_all" \
+            else ctx.order
+        pool = [d for d in base
                 if (not legacy_ad or d.ad_id == legacy_ad) and (not scope or d.scope_id == scope)]
         if target not in (None, "", "all"):
             pool = [d for d in pool if d.ad_id == target]
             if not any(d.ad_id == target for d in ctx.decisions):
                 return {"why": f"target {target!r} is not an ad of this case"}
         res = {d.pair: holds(d) for d in pool}
+        if effect == "hold_all":
+            every = bool(res) and all(v is True for v in res.values())
+            return {**out, "met": [p for p, v in res.items() if v is True],
+                    "unknown": [p for p, v in res.items() if v is None],
+                    "targets": list(res), "excluded": [], "condition_holds": every,
+                    "checked_on": "every eligible pair", "hold_all": every}
         met = [p for p, v in res.items() if v is True]
         unknown = [p for p, v in res.items() if v is None]
         if effect == "require":
@@ -390,7 +467,7 @@ def _condition(ctx: CaseAllocation, args: Mapping[str, Any]) -> dict[str, Any]:
         else:
             excluded = []
         return {**out, "met": met, "unknown": unknown, "targets": list(res),
-                "excluded": excluded, "hold_all": effect == "hold_all" and bool(met)}
+                "excluded": excluded, "hold_all": False}
 
     sh = _subject_holds(ctx, c, subject, scope)
     if "why" in sh:
@@ -412,20 +489,120 @@ def _condition(ctx: CaseAllocation, args: Mapping[str, Any]) -> dict[str, Any]:
             "hold_all": effect == "hold_all" and cond is True}
 
 
-def _limit_blocks(ctx: CaseAllocation, args: Mapping[str, Any]) -> dict[tuple, tuple]:
-    """{pair: (block_usd, limit_id)} for qualifying pairs whose selected limit
-    row states a whole-block price."""
-    out = {}
-    for d in ctx.order:
-        if args.get("ad_id") and d.ad_id != args["ad_id"]:
-            continue
-        if args.get("scope_id") and d.scope_id != args["scope_id"]:
-            continue
+def eligible_option(d) -> bool:
+    """A campaign ad in an eligible scope (qualifying or not): an option the
+    question can mean by "neither" / "every option"."""
+    return d.metrics.eligible and "not_campaign_ad" not in d.reasons
+
+
+_AD_ID = re.compile(r"\bad_\d+\b")
+_DOLLARS = re.compile(r"\$\s?(\d[\d,]*(?:\.\d+)?)")
+
+
+def span_dollar_amounts(span: str | None) -> list[float]:
+    """The distinct dollar amounts of a span, in order ("$125" -> [125.0])."""
+    out: list[float] = []
+    for m in _DOLLARS.finditer(span or ""):
+        v = float(m.group(1).replace(",", ""))
+        if v not in out:
+            out.append(v)
+    return out
+
+
+def _blocks(ctx: CaseAllocation, args: Mapping[str, Any], span: str | None
+            ) -> tuple[dict[tuple, tuple[float, dict]], str | None]:
+    """({pair: (block_usd, source)}, note) for qualifying pairs. A selected limit
+    row's ``block_quote_usd`` wins; a pair without one takes the span's dollar
+    amount when the span holds exactly one, if the pair's ad is named in the
+    question (or the question names no ad of a qualifying pair)."""
+    pool = [d for d in ctx.order
+            if (not args.get("ad_id") or d.ad_id == args["ad_id"])
+            and (not args.get("scope_id") or d.scope_id == args["scope_id"])]
+    out: dict[tuple, tuple[float, dict]] = {}
+    for d in pool:
         lim = d.limit
         block = lim.block_quote_usd if (lim is not None and lim.selected) else None
         if isinstance(block, (int, float)) and block > 0:
-            out[d.pair] = (block, lim.limit_id)
-    return out
+            out[d.pair] = (block, {"limit_id": lim.limit_id})
+    amounts = span_dollar_amounts(span)
+    if len(amounts) != 1:
+        return out, (f"the rule's span holds {len(amounts)} dollar amounts, not one"
+                     if amounts else "the rule's span states no dollar amount")
+    named = set(_AD_ID.findall(getattr(ctx.request, "question", "") or "")) \
+        & {d.ad_id for d in ctx.order}
+    for d in pool:
+        if d.pair not in out and (not named or d.ad_id in named) and amounts[0] > 0:
+            out[d.pair] = (money(amounts[0]),
+                           {"source": "rule span",
+                            "for": "ads named in the question" if named
+                            else "every qualifying pair (no ad named)"})
+    return out, None if out else "no qualifying pair for the span's amount"
+
+
+def projected_objective(objective: str, d, block: float | int) -> float | int | None:
+    """What one whole block projects for the objective, from the pair's history:
+    floor(block / spend x qualifying outcomes) for outcome objectives, block /
+    spend x net for ``net_value`` (rounded to cents). None if the inputs are."""
+    m = d.metrics
+    if not m.spend_usd:
+        return None
+    share = Fraction(str(block)) / Fraction(str(m.spend_usd))
+    if objective in ("max_confirmed_outcomes", "cost_per_outcome"):
+        q = pair_fact(d, "qualifying_outcomes")
+        return None if q is None else math.floor(share * q)
+    if objective == "net_value":
+        if m.primary.value is None:
+            return None
+        return money(round(float(share * Fraction(str(m.primary.value))), 2))
+    return None
+
+
+def _choose_blocks(ctx: CaseAllocation, open_pairs: list, n: int, fixed: Mapping,
+                   holds: Mapping, exclusions: set) -> dict[str, Any]:
+    """max_options among fixed blocks: the subset of at most n blocks that the
+    fill books in full and that maximizes the projected objective total; ties go
+    to rank order. ``kept`` is None when a projection is unknown (rank order)."""
+    objective = ctx.request.objective
+    proj = {}
+    for p in open_pairs:
+        d = ctx.decision(*p)
+        proj[p] = {"pair": list(p), "block_usd": money(fixed[p]), "spend_usd": d.metrics.spend_usd,
+                   "qualifying_outcomes": pair_fact(d, "qualifying_outcomes"),
+                   "primary_value": d.metrics.primary.value,
+                   "projected": projected_objective(objective, d, fixed[p])}
+    record: dict[str, Any] = {"objective": objective,
+                              "projection": ("floor(block / spend x qualifying_outcomes)"
+                                             if objective != "net_value"
+                                             else "block / spend x net"),
+                              "blocks": list(proj.values()), "candidates": []}
+    if any(v["projected"] is None for v in proj.values()):
+        record["note"] = "a projection is unknown: rank order kept"
+        return {"kept": None, "record": record}
+    best = None
+    for k in range(1, n + 1):
+        for subset in itertools.combinations(open_pairs, k):      # rank order kept
+            others = set(open_pairs) - set(subset)
+            f = ctx.fill(order=list(subset), exclusions=set(exclusions) | others,
+                         holds=holds, fixed=fixed)
+            booked = {(a["ad_id"], a["scope_id"]) for a in f.allocations}
+            fits = booked == set(subset)
+            total = money(sum(proj[p]["projected"] for p in subset))
+            record["candidates"].append({"pairs": [list(p) for p in subset], "fits": fits,
+                                         "projected_total": total})
+            if not fits:
+                continue
+            key = (total, [-open_pairs.index(p) for p in subset])
+            if best is None or (key[0] > best[0][0]) or (
+                    key[0] == best[0][0]
+                    and sorted(open_pairs.index(p) for p in subset)
+                    < sorted(open_pairs.index(p) for p in best[1])):
+                best = (key, subset)
+    if best is None:
+        record["note"] = "no subset of blocks fits: rank order kept"
+        return {"kept": None, "record": record}
+    record["chosen"] = [list(p) for p in best[1]]
+    record["chosen_total"] = best[0][0]
+    return {"kept": list(best[1]), "record": record}
 
 
 def _test_cost(ctx: CaseAllocation, args: Mapping[str, Any]) -> dict[str, Any]:

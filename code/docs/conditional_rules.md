@@ -44,14 +44,35 @@ open", "at most one misroute" in an audit fact).
 |---|---|---|
 | "Require at least N confirmed outcomes before funding an unproven option." | 4 / 40 | `min_outcomes` |
 | "Book at most one complete block at its signed amount." | 1 / 10 | `block_quote` **and** `max_options` n = 1 (see below) |
-| "Buy each option at most once." / "cannot be prorated" / "must run in full" | 3 / 5 | `block_quote` only. "Each option at most once" limits repeats of one option, not the number of options; both of its cases fund 2 options of their own. No `max_options` |
+| "Buy each option at most once." / "cannot be prorated" / "must run in full" | 3 / 5 | `block_quote` only. "Each option at most once" limits repeats of one option, not the number of options; both of its cases fund 2 options of their own. No `max_options`. The two "booking options and projected counts are fixed and cannot be prorated" questions (a standalone buy per market or a two-market bundle) name no single block price in the rule span and no limit row states one, so `block_quote` is refused there (open) |
 | "The audited rate must be at least N%." / "Require zero live-mode misroutes ..." / "... apply separately." | 10 / 14 | audit gate (`interpret_audit`, `audit.py`), not a question rule |
 
 ### Which D sentences need max_options (v4 check, `--llm off` fills)
 
 - **"Book at most one complete block at its signed amount."** (10 cases, objective `max_confirmed_outcomes`, 2 qualifying pairs each). Today's reference fill funds **both** pairs (e.g. $71 + $89 of a $160 budget, where the second pair's signed block is $150). `block_quote` alone fixes each pair to its whole block. In all 10 cases the second block then no longer fits, so the result is already one block. `max_options` n = 1 states the cap explicitly and guards cases where both blocks fit.
-- **Open finding (not changed):** in all 10 cases, rank order (outcomes per dollar) puts the *smaller* block first, while the *larger* block projects more whole outcomes. The question's own formula is block ÷ historical spend × qualifying outcomes, rounded down: e.g. $71 → 7 vs $150 → 11, $62 → 9 vs $131 → 15, $69 → 20 vs $142 → 32. The question asks which booking "supports more retained orders", so "first n in rank order" keeps the wrong block in all 10. A fix would have `max_options` choose among fixed blocks by projected whole outcomes when the objective is `max_confirmed_outcomes`. Awaiting a decision.
+- **Decision (judgment; no worked sample covers it): `max_options` among fixed blocks maximizes the projected objective total.** Rank order (outcomes per dollar) suits spend that can be split, not whole blocks. In all 10 cases it kept the *smaller* block, while the question's own formula (block ÷ historical spend × qualifying outcomes, rounded down) projects more whole outcomes for the larger one, and the question asks which booking "supports more retained orders". When every pair the cap chooses from is a fixed `block_quote` block, the verifier now keeps the subset of ≤ n blocks that the fill books in full (budget, scope and ad caps, holds) and that maximizes the projected total: projected outcomes for `max_confirmed_outcomes` and `cost_per_outcome`, projected net (block ÷ spend × historical net) for `net_value`. Ties go to rank order. If any projection is unknown, or some open pair is not a fixed block, rank order stays. The projections, every candidate subset (fits / total) and the choice are in the trace (`rules_applied[].block_choice`).
+
+  | case | budget | smaller block (rank 1) | larger block (rank 2) | booked now |
+  |---|---|---|---|---|
+  | case_54 | $160 | ad_42 $71 → 7 | ad_41 $150 → 11 | ad_41 $150 (was ad_42 $71) |
+  | case_63 | $145 | ad_29 $62 → 9 | ad_28 $131 → 15 | ad_28 $131 (was ad_29 $62) |
+  | case_197 | $155 | ad_75 $69 → 20 | ad_76 $142 → 32 | ad_76 $142 (was ad_75 $69) |
+  | case_247 | $120 | ad_131 $53 → 12 | ad_132 $107 → 17 | ad_132 $107 (was ad_131 $53) |
+  | case_307 | $160 | ad_41 $75 → 13 | ad_42 $151 → 18 | ad_42 $151 (was ad_41 $75) |
+  | case_308 | $120 | ad_132 $55 → 8 | ad_131 $112 → 12 | ad_131 $112 (was ad_132 $55) |
+  | case_440 | $145 | ad_28 $65 → 12 | ad_29 $138 → 19 | ad_29 $138 (was ad_28 $65) |
+  | case_477 | $130 | ad_13 $57 → 12 | ad_12 $116 → 18 | ad_12 $116 (was ad_13 $57) |
+  | case_520 | $130 | ad_12 $60 → 8 | ad_13 $123 → 13 | ad_13 $123 (was ad_12 $60) |
+  | case_586 | $155 | ad_76 $73 → 19 | ad_75 $139 → 29 | ad_75 $139 (was ad_76 $73) |
+
+  Both blocks fit alone in all 10; neither pair of blocks fits together, so the cap only decides which one is booked.
 - "Use at most one" (A1, 10 cases, `net_value`): the reference already funds one ad (the budget binds), so `max_options` n = 1 changes nothing.
+
+## Follow-up decisions (v4 results)
+
+- **block_quote price from the span.** A pair's selected limit-row price (`block_quote_usd`) wins. A qualifying pair without one takes the rule's verified span price when that span holds exactly one dollar amount ("We can run one more $125 block for ..."): for the ads the question names, or every qualifying pair if it names none. Three scored rules now apply this way (the block equals the budget, so the first pair in rank order books it; no allocation change). The span is validated verbatim, so the amount is the client's.
+- **recommend_if subject = "the current cohort".** With no `scope_id`, the subject's pair in an eligible scope of the case is read; the rule is refused only if that is not exactly one pair. A settled report of 0 (primary reason `zero outcomes`: the count is known, only the cost per outcome is undefined) is a known 0; a pending count stays unknown. Of the 20 scored rules: 10 hold (settled 0), 10 unknown (pending: "qualification review still open"), 0 refused. Each subject also has a pair in an ineligible scope with 6-12 confirmed outcomes; that is the other cohort.
+- **leave_open_if `hold_all` = "neither / no option".** The budget is held only if the condition holds on every eligible pair (campaign ad, eligible scope, qualifying or not); an unknown fact on one of them is not a hold. It used to fire on any qualifying pair. The model encodes A1 as `hold_all`, `primary.value <= 0`, target `all` (see `evaluation/interpret_notes.md`); with "every" that reads correctly. All 10 A1 cases have every eligible option net-positive, so nothing is held.
 
 ## Result for the redesign
 

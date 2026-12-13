@@ -11,9 +11,10 @@ from agent.metrics import Metric, PairMetrics, SecondaryMetric
 CAMPAIGN = "campaign_x"
 
 
-def request(objective="cost_per_outcome", budget=200, case_id="syn_1") -> Request:
+def request(objective="cost_per_outcome", budget=200, case_id="syn_1",
+            question="Synthetic.") -> Request:
     return Request.from_row({
-        "case_id": case_id, "campaign_id": CAMPAIGN, "question": "Synthetic.",
+        "case_id": case_id, "campaign_id": CAMPAIGN, "question": question,
         "as_of": "2026-01-10", "decision_deadline": "2026-01-12", "budget_usd": str(budget),
         "objective": objective, "success_event": "order", "outcome_value_usd": "",
         "incentive_cost_usd": "", "secondary_metric": "return_rate",
