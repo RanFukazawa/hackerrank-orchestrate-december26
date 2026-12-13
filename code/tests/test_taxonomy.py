@@ -1,0 +1,118 @@
+"""Taxonomy coverage (architecture §2.5, R35).
+
+- all 500 scored requests are classified;
+- every multi-match (same pass or across passes) has an explicit PRECEDENCE
+  entry, and every PRECEDENCE entry is used;
+- per-type counts are pinned, so a regex change that moves a case fails here.
+
+Run with -v (or as a script) to print the per-type counts.
+"""
+import unittest
+from collections import Counter
+
+from agent.loader import shared_dataset
+from agent.rules import PRECEDENCE, TYPES, TaxonomyError, classify, match_all
+
+# Counts from this classifier (phase 1). They differ from the v5 table in
+# five types; see code/docs/architecture.md "Implementation notes (phase 1)".
+EXPECTED = {
+    "benchmark_validity": 57, "next_spend_breakdown": 44, "commit_today": 40,
+    "creative_earns": 36, "proxy_metric_credit": 34, "usable_spend_timing": 34,
+    "single_edit_credit": 30, "revise_creative": 20, "placement_review": 20,
+    "max_outcomes_count": 18, "ab_readout": 18, "net_value_lead": 16, "split_markets": 16,
+    "test_pricing": 21, "block_quote": 12, "funnel_disagreement": 12,
+    "creative_compliance": 46, "ab_readout_freeform": 12, "audit_gate": 10, "language_ab": 4,
+}
+
+# Spot checks on cases discussed in the architecture revision log.
+PINNED = {
+    "case_162": "creative_compliance",   # R35 residue
+    "case_303": "creative_compliance",   # R35 residue
+    "case_61": "placement_review",       # R32 twin tie
+    "case_132": "placement_review",
+    "case_36": "net_value_lead",         # per-ad value terms in text (R6)
+    "case_52": "creative_compliance",    # precedence over ab_readout_freeform
+    "case_426": "test_pricing",          # precedence over creative_compliance
+    "case_642": "language_ab",           # "audit handoff" is not a creative handoff
+    "case_640": "language_ab",
+}
+
+
+def classify_all():
+    ds = shared_dataset()
+    return {r.case_id: classify(r.question, strict=False) for r in ds.requests}
+
+
+def report(results) -> str:
+    counts = Counter(c.type for c in results.values())
+    by_pass = Counter((c.pass_no, c.type) for c in results.values())
+    lines = [f"{'type':24} {'pass':>4} {'n':>4}"]
+    for (p, t), n in sorted(by_pass.items(), key=lambda x: (x[0][0] or 9, -x[1])):
+        lines.append(f"{str(t):24} {str(p):>4} {n:>4}")
+    lines.append(f"{'total classified':24} {'':>4} {sum(v for k, v in counts.items() if k):>4} / {len(results)}")
+    lines.append(f"resolved by precedence: {sum(1 for c in results.values() if (c.resolved_by or '').startswith('precedence'))}")
+    return "\n".join(lines)
+
+
+class TaxonomyTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.results = classify_all()
+        print("\n" + report(cls.results))
+
+    def test_500_of_500_classified(self):
+        self.assertEqual(len(self.results), 500)
+        missing = [cid for cid, c in self.results.items() if c.type is None]
+        self.assertEqual(missing, [], f"unclassified scored cases: {missing}")
+
+    def test_no_multi_match_without_precedence(self):
+        offenders = {}
+        for cid, c in self.results.items():
+            every = frozenset(c.pass1 + c.pass2)
+            if len(every) > 1 and every not in PRECEDENCE:
+                offenders[cid] = sorted(every)
+        self.assertEqual(offenders, {})
+        # strict mode must agree
+        ds = shared_dataset()
+        for r in ds.requests:
+            try:
+                classify(r.question, strict=True)
+            except TaxonomyError as e:  # pragma: no cover - reported via offenders
+                self.fail(f"{r.case_id}: {e}")
+
+    def test_every_precedence_entry_is_used(self):
+        used = {frozenset(c.pass1 + c.pass2) for c in self.results.values()}
+        stale = [sorted(k) for k in PRECEDENCE if k not in used]
+        self.assertEqual(stale, [])
+        for key, (winner, _why) in PRECEDENCE.items():
+            self.assertIn(winner, key)
+
+    def test_expected_counts(self):
+        counts = Counter(c.type for c in self.results.values())
+        self.assertEqual(dict(counts), EXPECTED)
+        self.assertEqual(sum(EXPECTED.values()), 500)
+        self.assertEqual(set(EXPECTED), set(TYPES))
+
+    def test_pinned_cases(self):
+        for cid, t in PINNED.items():
+            self.assertEqual(self.results[cid].type, t, cid)
+
+    def test_facets_keep_losing_types(self):
+        c = self.results["case_52"]
+        self.assertIn("ab_readout_freeform", c.facets)
+        self.assertEqual(self.results["case_61"].facets, ("creative_compliance",))
+
+    def test_whitespace_insensitive(self):
+        q = shared_dataset().request("case_61").question
+        self.assertEqual(match_all(q)[:2], match_all(q.replace(" ", "  \n"))[:2])
+
+    def test_samples_do_not_raise(self):
+        # Sample questions use different wording; they need not classify, but
+        # must never hit an unresolved multi-match.
+        for r in shared_dataset().sample_requests:
+            classify(r.question, strict=True)
+
+
+if __name__ == "__main__":
+    print(report(classify_all()))
+    unittest.main()
