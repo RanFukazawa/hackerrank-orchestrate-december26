@@ -42,7 +42,7 @@ def sweep(ds: Dataset):
         cg = gate_case(ds, req)
         for d in cg.outcomes:
             counts[(d.rule, d.status)] += 1
-            ex = {"case_id": req.case_id, "source": cg.sources[d.latest["report_id"]],
+            ex = {"case_id": req.case_id, "source": cg.groups[d.latest["report_id"]],
                   "report_id": d.latest["report_id"], "count": d.latest["count"],
                   "text": d.latest.get("measurement_definition"), "status": d.status,
                   "norm": normalize(d.latest.get("measurement_definition")),
@@ -304,7 +304,15 @@ def audit_doc(ds: Dataset) -> str:
       "(0 mismatches), so audience text sets no flag.")
     w("- Declared CTA tests (\"The CTA changed from X to Y\", 32 rows) never conflict with "
       "`held_fixed` (no row lists \"CTA label\" as held fixed while changing it); they are the "
-      "treatment, not a flag.\n")
+      "treatment, not a flag.")
+    w("- Phase 3 review of sentences that set no flag: four were material and now set a flag. "
+      "\"The publisher check ... is still open\" (`audit_open`) and \"The draft-to-publish "
+      "dashboard keys completion rows to browser sessions\" (`session_keyed_measure`) occur only "
+      "in ab-test_58; \"The returns team added seven returns ...\" (`post_hoc_adjustment`) only "
+      "in ab-test_161. Both comparisons were judged clean in phase 2 and are not clean now "
+      "(86 -> 84 clean). \"The refill block used the legacy CRM household mapping\" "
+      "(`key_mapping_mismatch`) occurs only in ab-test_596, which was already not clean "
+      "(contaminated); the flag is added for the trace.\n")
 
     rc, cc = Counter(), Counter()
     combos = Counter()

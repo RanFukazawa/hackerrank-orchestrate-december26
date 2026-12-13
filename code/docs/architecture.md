@@ -452,7 +452,7 @@ code/
 │   ├── measurement.py       # measurement_definition / window gate → status, placeholder fallback
 │   ├── audit.py             # ab_tests audit text → flags (used by the audit_gate handler)
 │   ├── extract.py           # question-text extraction (reference delivery IDs, later rule terms)
-│   ├── metrics.py           # pooling (mixed rule), primary/secondary values, limit check
+│   ├── metrics.py           # pooling (mixed rule), primary/secondary values, limit check (phase 3)
 │   ├── limits.py            # ad_limits selection (latest applicable row), dollar cap, reason → requirement + test terms
 │   ├── rules.py             # two-pass question taxonomy (§2.5) + rule extraction (regex)
 │   ├── handlers/            # one module per question type
@@ -481,7 +481,7 @@ code/
 ├── traces/                  # one JSON per scored case (ships in code.zip)
 └── tests/
     ├── test_samples.py      # 37-sample regression
-    ├── test_pooling.py      # mixed settled/pending (case_58 pair)
+    ├── test_metrics.py      # pooling incl. mixed settled/pending (case_58 pair), 270-object sample regression
     ├── test_measurement.py  # gate no-misfire on samples + synthetic rows + 537-request sweep (phase 2)
     ├── test_audit.py        # audit-text flag counts (phase 2)
     ├── test_calculators.py
@@ -525,6 +525,14 @@ Where the code differs from, or adds to, v5. **Test command (the only one):** `c
 - **Secondary window.** No brief states a window for a secondary metric (campaign_06's "seven-day activation window" is about the primary), and the samples include 3- and 4-day windows marked `confirmed`. The expected window therefore comes from the metric name (`seven_day_uninstall_rate` → 7) or an explicit argument; `partial_window` from `window_days` fires 0 times on the dataset.
 - **A/B audit text, `agent/audit.py`.** Keyword map to `clean_assignment`, `contaminated`, `cross_listed`, `repeat_panel`, `eligibility_after_randomization`, `cta_difference_reported` over `assignment_method` + `changed_element` + `held_fixed`. 210 arm rows in 98 comparisons: 86 clean, 4 contaminated (ab-test_52, 219, 541, 596), 8 with a handoff-reported CTA difference. A declared CTA test ("The CTA changed from X to Y") is the treatment, not a flag. No allocation logic yet. Listing: `docs/phase2_audit_text.md`.
 - **Question-text extraction, `agent/extract.py`.** `extract_reference_delivery_ids` moved here from `rules.py` (re-exported there for now). measurement, extract and audit join loader, retrieval and limits in the test that core modules never import `rules`.
+
+## Implementation notes (phase 3)
+
+- **Phase 2 fixes.** `GateDecision.count` returns the used row's count for `confirmed` and `partial_window` (the contract still reports a partial value); only `pending` / `unavailable` give `None`. A secondary row with a numerator and `denominator = 0` is `unavailable` ("zero denominator"); the table has no such row, so the 537-request sweep pins 0. `gate_case` now labels each gated report by the ad behind it in `cg.sources` (`campaign` / `peer` / `other_campaign`, fallback rows included) and keeps the retrieval route in `cg.groups` (`client` / `peer` / `reference`). Sweep: 6,402 client/campaign and 2,053 peer/peer rows; every named reference delivery is already reached as a client or peer delivery.
+- **Audit flags added.** Four sentences phase 2 left unflagged now set flags: `audit_open` (publisher check still open) and `session_keyed_measure` (dashboard keyed to browser sessions), both only in ab-test_58; `post_hoc_adjustment` (returns team added returns to one block), only in ab-test_161; `key_mapping_mismatch` (legacy CRM household mapping), only in ab-test_596. ab-test_58 and ab-test_161 were judged clean before and are not now: 84 clean of 98. ab-test_596 was already contaminated.
+- **Metric engine, `agent/metrics.py`.** `compute_case_metrics(ds, req)` returns one `PairMetrics` per (scope, campaign ad) in the case's eligible and ineligible scopes. Outcomes: `success_event`, stage `outcome`, gated; secondary: `secondary_metric`, gated. Pools sum spend, outcomes, numerator and denominator and keep every delivery and report ID. Pool status precedence: pending > unavailable > partial_window > confirmed (R21: any pending part → pending, value null, settled parts only in `parts`). Every non-confirmed metric carries a reason. `meets_limit` is set only for a `confirmed` secondary (equal passes); `fundable_metric` = confirmed primary and `meets_limit` true (eligibility, caps and net > 0 are rules, not metrics). Every other outcome row on the pair's deliveries (funnel counts, proxy and planning-deck rows) is a `claim` with report ID, count, rule and status, never the primary.
+- **Net-value terms.** CSV columns first; else `extract.extract_per_ad_values` reads "$X per qualifying unit for ad_N and $Y for ad_M" (6 scored cases: 36, 44, 158, 296, 532, 569). The 10 "signed reservation" `net_value` cases (59, 145, 245, 282, 291, 343, 346, 470, 518, 626) have no value in the text: primary `unavailable`, reason "no value terms for this ad" (TODO: find their terms).
+- **Sample regression.** All 270 sample `decision_metrics` objects match exactly (spend, outcomes, both values ±0.01, both statuses, `meets_limit`, names, units, operator, limit); 0 mismatches. The samples list exactly the eligible pairs; the 256 ineligible pairs we also compute stay in the trace. Sweep of 537 requests: 2,100 pairs, 10 multi-delivery, 0 mixed, no exceptions; pinned in `tests/test_metrics.py`.
 
 ## Open questions
 

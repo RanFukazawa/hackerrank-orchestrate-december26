@@ -9,15 +9,23 @@ from agent.audit import (AUDIT_COLUMNS, AUDIT_FLAGS, AUDIT_RULES, comparison_fla
 from agent.loader import shared_dataset
 
 ROW_FLAGS = {"clean_assignment": 198, "contaminated": 10, "cross_listed": 3, "repeat_panel": 9,
-             "eligibility_after_randomization": 9, "cta_difference_reported": 16}
+             "eligibility_after_randomization": 9, "cta_difference_reported": 16,
+             "audit_open": 3, "key_mapping_mismatch": 3, "session_keyed_measure": 3,
+             "post_hoc_adjustment": 3}
 COMPARISON_FLAGS = {"clean_assignment": 94, "contaminated": 4, "cross_listed": 1,
                     "repeat_panel": 3, "eligibility_after_randomization": 3,
-                    "cta_difference_reported": 8}
+                    "cta_difference_reported": 8, "audit_open": 1,
+                    "key_mapping_mismatch": 1, "session_keyed_measure": 1,
+                    "post_hoc_adjustment": 1}
 NOT_CLEAN = {
     "ab-test_52": {"contaminated", "cross_listed", "repeat_panel"},
     "ab-test_219": {"contaminated", "eligibility_after_randomization"},
     "ab-test_541": {"contaminated", "eligibility_after_randomization", "repeat_panel"},
-    "ab-test_596": {"contaminated", "eligibility_after_randomization", "repeat_panel"},
+    "ab-test_596": {"contaminated", "eligibility_after_randomization", "repeat_panel",
+                    "key_mapping_mismatch"},
+    # phase 3: these two were clean in phase 2 because their sentences set no flag
+    "ab-test_58": {"clean_assignment", "audit_open", "session_keyed_measure"},
+    "ab-test_161": {"clean_assignment", "post_hoc_adjustment"},
     **{f"ab-test_{n}": {"clean_assignment", "cta_difference_reported"}
        for n in (127, 246, 249, 376, 379, 394, 536, 612)},
 }
@@ -48,7 +56,7 @@ class AuditTextTest(unittest.TestCase):
         for f in cf.values():
             c.update(f)
         self.assertEqual(dict(c), COMPARISON_FLAGS)
-        self.assertEqual(sum(is_clean(f) for f in cf.values()), 86)
+        self.assertEqual(sum(is_clean(f) for f in cf.values()), 84)
         self.assertEqual({k: set(v) for k, v in cf.items() if not is_clean(v)}, NOT_CLEAN)
 
     def test_every_pattern_matches_something(self):
@@ -69,6 +77,17 @@ class AuditTextTest(unittest.TestCase):
         self.assertEqual(text_flags("The traffic handoff also reports a CTA difference."),
                          {"cta_difference_reported"})
         self.assertFalse(is_clean(frozenset()))
+
+    def test_phase3_sentences(self):
+        self.assertEqual(text_flags("The publisher check for both treatment batches is still open "
+                                    "at the booking cutoff, including migrated draft IDs."),
+                         {"audit_open"})
+        self.assertEqual(text_flags("The refill block used the legacy CRM household mapping."),
+                         {"key_mapping_mismatch"})
+        self.assertEqual(text_flags("The draft-to-publish dashboard keys completion rows to "
+                                    "browser sessions."), {"session_keyed_measure"})
+        self.assertEqual(text_flags("The returns team added seven returns for the second "
+                                    "treatment block."), {"post_hoc_adjustment"})
 
 
 if __name__ == "__main__":

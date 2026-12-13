@@ -159,7 +159,11 @@ class GateDecision:
 
     @property
     def count(self) -> int | None:
-        return None if self.used is None or self.status != "confirmed" else self.used["count"]
+        """Count of the used row for confirmed and partial_window (the output
+        contract still reports a partial value); None for pending/unavailable."""
+        if self.used is None or self.status not in ("confirmed", "partial_window"):
+            return None
+        return self.used["count"]
 
     def trace(self) -> dict[str, Any]:
         out = {"delivery_id": self.delivery_id, "event": self.event,
@@ -258,7 +262,10 @@ def gate_secondary_row(row: Row, expected: int | None = None) -> SecondaryDecisi
         expected = expected_window_days(row["metric"])
     base = base_status(row["numerator"])
     status, reason = base, ""
-    if base == "confirmed" and expected is not None and row["window_days"] < expected:
+    if base == "confirmed" and not row["denominator"]:
+        # numerator present (CHECK: then denominator is not NULL), denominator 0
+        status, reason = "unavailable", "zero denominator"
+    elif base == "confirmed" and expected is not None and row["window_days"] < expected:
         status = "partial_window"
         reason = f"window_days {row['window_days']} < expected {expected}"
     return SecondaryDecision(row["delivery_id"], row["metric"], row, status, base, expected, reason)
@@ -278,13 +285,30 @@ def gate_secondary(result: Result, expected: int | dict[str, int] | None = None
 
 
 # ----------------------------------------------------------------- per case
+# Source labels by the ad behind a delivery (ad_source + campaign_id).
+CAMPAIGN_AD, PEER_AD, OTHER_CAMPAIGN_AD = "campaign", "peer", "other_campaign"
+
+
+def ad_label(delivery: Row, campaign_id: str) -> str:
+    """'campaign' (this client campaign's own ad), 'peer' or 'other_campaign'."""
+    if delivery.get("ad_source") == "peer":
+        return PEER_AD
+    if delivery.get("ad_campaign_id") not in (None, campaign_id):
+        return OTHER_CAMPAIGN_AD
+    return CAMPAIGN_AD
+
+
 @dataclass
 class CaseGate:
     case_id: str
     as_of: str
     outcomes: list[GateDecision] = field(default_factory=list)
     secondary: list[SecondaryDecision] = field(default_factory=list)
-    sources: dict[str, str] = field(default_factory=dict)  # report_id -> client/peer/reference
+    # report_id -> campaign / peer / other_campaign (the ad behind the row),
+    # including the earlier row a fallback used
+    sources: dict[str, str] = field(default_factory=dict)
+    # report_id -> client / peer / reference (how the row was retrieved)
+    groups: dict[str, str] = field(default_factory=dict)
 
     def status_counts(self) -> Counter:
         c = Counter(d.status for d in self.outcomes)
@@ -299,25 +323,35 @@ def gate_case(ds: Dataset, req: Request) -> CaseGate:
     as_of = req.as_of
     scopes = get_case_scopes(ds, req.case_id)
     client = get_deliveries(ds, scopes.source_ids, as_of)
-    groups: list[tuple[str, list[str]]] = [("client", client.source_ids)]
+    groups: list[tuple[str, list[Row]]] = [("client", client.rows)]
     peers = get_peer_benchmarks(ds, req.campaign_id, as_of)
-    groups.append(("peer", peers["deliveries"].source_ids))
+    # peer deliveries come from peer ads only (get_ads(..., source="peer"))
+    groups.append(("peer", [{**r, "ad_source": "peer"} for r in peers["deliveries"].rows]))
     refs = extract_reference_delivery_ids(req.question)
     if refs:
         ev = get_reference_evidence(ds, refs, as_of, req.case_id)
-        groups.append(("reference", ev["deliveries"].source_ids))
+        groups.append(("reference", ev["deliveries"].rows))
 
     cg = CaseGate(req.case_id, as_of)
     seen: set[str] = set()
-    for source, ids in groups:
-        ids = [i for i in ids if i not in seen]
-        seen.update(ids)
-        if not ids:
+    for group, rows in groups:
+        rows = [r for r in rows if r["delivery_id"] not in seen]
+        seen.update(r["delivery_id"] for r in rows)
+        if not rows:
             continue
+        label = {r["delivery_id"]: ad_label(r, req.campaign_id) for r in rows}
+        ids = list(label)
+
+        def tag(report_id: str, delivery_id: str) -> None:
+            cg.sources[report_id] = label[delivery_id]
+            cg.groups[report_id] = group
+
         for d in gate_outcomes(get_outcomes(ds, ids, as_of), as_of):
             cg.outcomes.append(d)
-            cg.sources[d.latest["report_id"]] = source
+            tag(d.latest["report_id"], d.delivery_id)
+            if d.fallback and d.used is not None:
+                tag(d.used["report_id"], d.delivery_id)
         for d in gate_secondary(get_secondary(ds, ids, as_of)):
             cg.secondary.append(d)
-            cg.sources[d.row["report_id"]] = source
+            tag(d.row["report_id"], d.delivery_id)
     return cg

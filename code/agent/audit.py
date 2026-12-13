@@ -22,6 +22,17 @@ Flags:
                          planned change does not declare. A declared CTA test
                          ("The CTA changed from X to Y", 32 rows) is the
                          treatment, not a flag.
+- ``audit_open``         a check on the assigned batches is still open at the
+                         booking cutoff (ab-test_58: publisher check).
+- ``key_mapping_mismatch``  a block was keyed through a different subject
+                         mapping (ab-test_596: legacy CRM household mapping).
+- ``session_keyed_measure``  the outcome dashboard keys rows to browser
+                         sessions, not to assigned subjects (ab-test_58).
+- ``post_hoc_adjustment``  counts were edited after the test for one block
+                         only (ab-test_161: returns added to one treatment block).
+
+The last four were added in phase 3: phase 2 left these sentences unflagged,
+and two comparisons (ab-test_58, ab-test_161) were judged clean because of it.
 
 Patterns are phrases (lower-cased search). Sentences that set no flag are
 listed in ``docs/phase2_audit_text.md`` (e.g. a different PDF edition, two
@@ -38,7 +49,9 @@ Row = dict[str, Any]
 AUDIT_COLUMNS: tuple[str, ...] = ("assignment_method", "changed_element", "held_fixed")
 AUDIT_FLAGS: tuple[str, ...] = ("clean_assignment", "contaminated", "cross_listed",
                                 "repeat_panel", "eligibility_after_randomization",
-                                "cta_difference_reported")
+                                "cta_difference_reported", "audit_open",
+                                "key_mapping_mismatch", "session_keyed_measure",
+                                "post_hoc_adjustment")
 
 # (flag, phrase pattern). Several flags may fire on one row.
 AUDIT_RULES: tuple[tuple[str, str], ...] = (
@@ -65,6 +78,10 @@ AUDIT_RULES: tuple[tuple[str, str], ...] = (
     ("eligibility_after_randomization", r"only households that responded to"),
     ("eligibility_after_randomization", r"do not share the [\w-]+ eligibility check"),
     ("cta_difference_reported", r"also reports a cta difference"),
+    ("audit_open", r"\bpublisher check\b[^.]*\bstill open\b"),
+    ("key_mapping_mismatch", r"legacy crm household mapping"),
+    ("session_keyed_measure", r"keys completion rows to browser sessions"),
+    ("post_hoc_adjustment", r"returns team added \w+ returns"),
 )
 _RULES = [(f, re.compile(p, re.I)) for f, p in AUDIT_RULES]
 

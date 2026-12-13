@@ -142,9 +142,9 @@ class DefaultHandlerTest(unittest.TestCase):
     def test_core_modules_do_not_import_rules(self):
         """Core modules must not see the question type."""
         import agent.audit, agent.extract, agent.limits, agent.loader, agent.measurement
-        import agent.retrieval
+        import agent.metrics, agent.retrieval
         for mod in (agent.loader, agent.retrieval, agent.limits, agent.measurement,
-                    agent.extract, agent.audit):
+                    agent.extract, agent.audit, agent.metrics):
             src = Path(mod.__file__).read_text(encoding="utf-8")
             self.assertNotRegex(src, r"\bfrom \.rules\b|\bimport rules\b|\bagent\.rules\b|"
                                      r"\bclassify\(", mod.__name__)

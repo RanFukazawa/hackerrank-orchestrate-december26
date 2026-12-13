@@ -36,6 +36,10 @@ SWEEP = {
 }
 SWEEP_STATUS = {"confirmed": 5789, "partial_window": 39, "pending": 32, "unavailable": 56}
 SWEEP_SECONDARY = {"confirmed": 2461, "pending": 76}
+# secondary rows with a numerator and denominator 0 (-> unavailable): none in the data
+SWEEP_ZERO_DENOMINATOR = 0
+# (retrieval group, ad label) per gated report_id, fallback rows included
+SWEEP_SOURCES = {("client", "campaign"): 6402, ("peer", "peer"): 2053}
 
 
 def row(report_id, reported_on, count, definition=None, delivery="delivery_X", event="ev"):
@@ -135,11 +139,27 @@ class SyntheticGateTest(unittest.TestCase):
     def test_partial_window(self):
         text = "Engaged sessions. The final day is a partial export. Reporting window 2026-01-01 through 2026-01-07."
         d = self.gate_one([row("r1", "2026-01-08", 322, text)])
+        # the partial value is still reported (output contract): count is the used row's
         self.assertEqual((d.effect, d.status, d.changed, d.count),
-                         ("partial_window", "partial_window", True, None))
+                         ("partial_window", "partial_window", True, 322))
         self.assertIn("final day", d.reason)
         d = self.gate_one([row("r1", "2026-01-08", None, text)])
         self.assertEqual(d.status, "pending")
+
+    def test_count_by_status(self):
+        """count = used row's count for confirmed and partial_window only."""
+        cases = [
+            (row("r1", "2026-01-05", 7), "confirmed", 7),
+            (row("r1", "2026-01-05", 9, "Engaged sessions. The final day is incomplete."),
+             "partial_window", 9),
+            (row("r1", "2026-01-05", 9, "Qualification review still open for this cohort."),
+             "pending", None),
+            (row("r1", "2026-01-05", None), "pending", None),
+            (row("r1", "2026-01-05", 4, PLACEHOLDER), "unavailable", None),
+        ]
+        for r, status, count in cases:
+            d = self.gate_one([r])
+            self.assertEqual((d.status, d.count), (status, count), r["measurement_definition"])
 
     def test_unavailable_without_fallback(self):
         d = self.gate_one([row("r1", "2026-01-05", 0, PLACEHOLDER)])
@@ -216,6 +236,16 @@ class SecondaryWindowTest(unittest.TestCase):
         self.assertEqual(gate_secondary_row(self.sec(window=8), expected=7).status, "confirmed")
         self.assertEqual(gate_secondary_row(self.sec(window=1)).status, "confirmed")  # no expected window
 
+    def test_zero_denominator_is_unavailable(self):
+        d = gate_secondary_row(self.sec("seven_day_uninstall_rate", 7, num=0, den=0))
+        self.assertEqual((d.status, d.reason, d.changed), ("unavailable", "zero denominator", True))
+        # takes precedence over a short window
+        d = gate_secondary_row(self.sec("seven_day_uninstall_rate", 3, num=0, den=0))
+        self.assertEqual(d.status, "unavailable")
+        # a NULL numerator with a zero denominator is still just pending
+        d = gate_secondary_row(self.sec(num=None, den=0))
+        self.assertEqual(d.status, "pending")
+
     def test_null_numerator_stays_pending(self):
         d = gate_secondary_row(self.sec("seven_day_uninstall_rate", 3, num=None, den=None))
         self.assertEqual((d.status, d.changed), ("pending", False))
@@ -246,6 +276,23 @@ class RealCaseGateTest(unittest.TestCase):
         self.assertEqual(self.fallbacks("case_164"),
                          [("outcome-report_5212", "outcome-report_1879", 23)])
 
+    def test_sources_label_ad_and_include_fallback_rows(self):
+        cg = gate_case(self.ds, self.ds.request("case_323"))
+        for rid in ("outcome-report_5211", "outcome-report_2200"):   # latest + fallback used
+            self.assertEqual((cg.sources[rid], cg.groups[rid]), ("campaign", "client"))
+        cg = gate_case(self.ds, self.ds.request("case_01"))
+        self.assertEqual(set(cg.sources.values()) - {"campaign", "peer", "other_campaign"}, set())
+        peer = [k for k, g in cg.groups.items() if g == "peer"]
+        self.assertTrue(all(cg.sources[k] == "peer" for k in peer))
+
+    def test_ad_label(self):
+        from agent.measurement import ad_label
+        self.assertEqual(ad_label({"ad_source": "peer", "ad_campaign_id": "c1"}, "c1"), "peer")
+        self.assertEqual(ad_label({"ad_source": "campaign", "ad_campaign_id": "c2"}, "c1"),
+                         "other_campaign")
+        self.assertEqual(ad_label({"ad_source": "campaign", "ad_campaign_id": "c1"}, "c1"),
+                         "campaign")
+
     def test_gate_never_changes_status_on_samples(self):
         changed, fell_back, seen = [], [], Counter()
         for req in self.ds.sample_requests:
@@ -265,7 +312,8 @@ class RealCaseGateTest(unittest.TestCase):
         ds = self.ds
         reqs = ds.sample_requests + ds.requests
         self.assertEqual(len(reqs), 537)
-        by_rule, by_status, sec = Counter(), Counter(), Counter()
+        by_rule, by_status, sec, src = Counter(), Counter(), Counter(), Counter()
+        zero_den = 0
         errors = []
         for req in reqs:
             try:
@@ -280,11 +328,17 @@ class RealCaseGateTest(unittest.TestCase):
                 if d.used is not None:
                     self.assertLessEqual(d.used["reported_on"], req.as_of)
             sec.update(s.status for s in cg.secondary)
-        print(f"\n  gate sweep: outcomes {dict(by_status)}; secondary {dict(sec)}")
+            zero_den += sum(1 for s in cg.secondary if s.reason == "zero denominator")
+            src.update((cg.groups[k], v) for k, v in cg.sources.items())
+            self.assertEqual(set(cg.sources), set(cg.groups))
+        print(f"\n  gate sweep: outcomes {dict(by_status)}; secondary {dict(sec)}; "
+              f"zero denominators {zero_den}; sources {dict(src)}")
         self.assertEqual(errors, [])
         self.assertEqual(dict(by_rule), SWEEP)
         self.assertEqual(dict(by_status), SWEEP_STATUS)
         self.assertEqual(dict(sec), SWEEP_SECONDARY)
+        self.assertEqual(zero_den, SWEEP_ZERO_DENOMINATOR)
+        self.assertEqual(dict(src), SWEEP_SOURCES)
 
 
 if __name__ == "__main__":

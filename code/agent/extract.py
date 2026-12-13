@@ -20,3 +20,29 @@ def extract_reference_delivery_ids(question: str) -> list[str]:
     type, so the core never needs the question type to find them.
     """
     return list(dict.fromkeys(_DELIVERY_ID.findall(question)))
+
+
+# "$22 per qualifying unit for ad_09 and $25 for ad_11" (net_value questions
+# whose CSV value column is empty). Other per-ad term formats -- the "signed
+# reservation" questions (case_59, 145, 245, 282, 291, 343, 346, 470, 518, 626)
+# carry no dollar figure in the text -- are TODO for a later phase.
+_PER_UNIT = re.compile(
+    r"\$(?P<v>\d+(?:\.\d+)?) per qualifying unit for (?P<ad>ad_\d+)"
+    r"(?P<rest>(?:,? (?:and )?\$\d+(?:\.\d+)? for ad_\d+)*)")
+_REST = re.compile(r"\$(?P<v>\d+(?:\.\d+)?) for (?P<ad>ad_\d+)")
+
+
+def _number(s: str) -> float | int:
+    v = float(s)
+    return int(v) if v.is_integer() else v
+
+
+def extract_per_ad_values(question: str) -> dict[str, float | int]:
+    """Per-ad value per qualifying unit stated in the question, e.g.
+    case_36 -> {"ad_09": 22, "ad_11": 25}. Empty when the format is absent."""
+    out: dict[str, float | int] = {}
+    for m in _PER_UNIT.finditer(question):
+        out[m.group("ad")] = _number(m.group("v"))
+        for r in _REST.finditer(m.group("rest")):
+            out[r.group("ad")] = _number(r.group("v"))
+    return out
