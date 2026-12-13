@@ -234,3 +234,19 @@ def reference_plan(ctx: CaseAllocation) -> dict[str, Any]:
     return {"allocations": [{"ad_variant_id": a["ad_id"], "scope_id": a["scope_id"],
                              "allocation_usd": a["amount"]}
                             for a in ctx.reference_fill().allocations], "rule_refs": []}
+
+
+def rules_plan(ctx: CaseAllocation) -> dict[str, Any]:
+    """The scored-run plan without a planner (R45): the fill with every
+    validated, checkable extra rule of the request applied, citing them all.
+    The verifier then re-checks it like any plan (unchecked kinds are refused
+    there and leave the reference fill in place)."""
+    ids = [r["id"] for r in getattr(ctx, "extra_rules", []) or []
+           if r.get("kind") in CHECKABLE_KINDS]
+    if not ids:
+        return reference_plan(ctx)
+    exclusions, holds, fixed, _, _ = _rule_effects(ctx, ids)
+    fill = ctx.fill(exclusions=exclusions, holds=holds, fixed=fixed)
+    return {"allocations": [{"ad_variant_id": a["ad_id"], "scope_id": a["scope_id"],
+                             "allocation_usd": a["amount"]} for a in fill.allocations],
+            "rule_refs": ids}

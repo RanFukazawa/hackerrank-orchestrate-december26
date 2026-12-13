@@ -14,9 +14,10 @@ from .allocator import CaseAllocation, allocate_case
 from .builders import build_row
 from .creative import CreativeVerdictProvider
 from .loader import Dataset, Request
-from .verifier import VerifiedPlan, reference_plan, verify
+from .verifier import VerifiedPlan, reference_plan, rules_plan, verify
 
 MODE_OFF = "off"
+MODE_INTERPRET = "interpret"
 
 
 @dataclass
@@ -28,9 +29,15 @@ class CaseOutput:
 
 
 def run_case(ds: Dataset, req: Request, provider: CreativeVerdictProvider,
-             run_id: str = "", mode: str = MODE_OFF) -> CaseOutput:
+             run_id: str = "", mode: str = MODE_OFF,
+             extra_rules: list[dict[str, Any]] | None = None,
+             interpretation: dict[str, Any] | None = None) -> CaseOutput:
+    """``mode="interpret"`` (R45 scored path): the provider is the VLM-backed
+    creative check and ``extra_rules`` are the validated readings of the
+    question; the plan is the fill with those rules applied (no planner)."""
     ctx = allocate_case(ds, req, provider)
-    plan = reference_plan(ctx)
+    ctx.extra_rules = list(extra_rules or [])
+    plan = rules_plan(ctx) if ctx.extra_rules else reference_plan(ctx)
     vp = verify(plan, ctx)
     row = build_row(ds, ctx, vp)
     trace = {
@@ -38,12 +45,16 @@ def run_case(ds: Dataset, req: Request, provider: CreativeVerdictProvider,
         "degraded": mode == MODE_OFF,
         "degraded_note": ("--llm off: catalog-only creative check, so pairs with an "
                           "unverified creative requirement stay unfunded; no interpretation "
-                          "of extra rules; template text") if mode == MODE_OFF else None,
+                          "of extra rules; template text") if mode == MODE_OFF else
+                         ("--llm interpret: cached interpretation readings and VLM verdicts; "
+                          "plan = fill with checkable extra rules (no planner); template text"),
+        "interpretation": interpretation,
         "request": {k: v for k, v in req.raw.items()},
         "creative": [v.as_json() | {"scope_id": d.scope_id}
                      for d in ctx.decisions for v in d.verdicts],
         "creative_provider": ctx.provider,
-        "planner": {"mode": None, "plan": plan, "revision": None},
+        "planner": {"mode": None if mode == MODE_OFF else "rules_plan", "plan": plan,
+                    "revision": None},
         "verifier": vp.trace(),
         "facts": [{**d.metrics.as_json(), "eligible": d.metrics.eligible,
                    "delivery_ids": d.metrics.delivery_ids, "report_ids": d.metrics.report_ids,

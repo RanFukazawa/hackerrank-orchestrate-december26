@@ -56,6 +56,11 @@ _STATUS_PATTERNS: list[tuple[str, re.Pattern]] = [(k, re.compile(p, re.I)) for k
     ("not_current", r"Not approved for the current booking|too late to use as an approved quote"),
 ]]
 
+# Every status tag parse_reason can emit (vocabulary for the interpretation
+# layer's LimitReading schema).
+LIMIT_STATUS_TAGS: tuple[str, ...] = tuple(k for k, _ in _STATUS_PATTERNS) + (
+    "signed_block", "finance_terms", "ops_cap")
+
 # Boilerplate that carries no requirement of its own.
 _BOILERPLATE = re.compile(
     r"^(The approved package uses the delivered ad|Apply the limit to the footage|"
