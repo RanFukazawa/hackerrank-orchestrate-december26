@@ -1,10 +1,24 @@
 # Campaign agent: architecture design
 
-Status: draft v3 (design only, no code yet). v1 was written without repository access. v2 checked it against the SQLite schemas, `sample_output.csv` and `output_json.md`. v3 sets the fill, metric and builder rules from the 37 worked samples. See [Revision log v2 → v3](#revision-log-v2--v3) and [v1 → v2](#revision-log-v1--v2).
+Status: draft v4 (design only, no code yet). v1 was written without repository access. v2 checked it against the SQLite schemas, `sample_output.csv` and `output_json.md`. v3 sets the fill, metric and builder rules from the 37 worked samples. v4 adds a question-type taxonomy built from the 500 scored requests, a creative check, and the model configuration. See [v3 → v4](#revision-log-v3--v4), [v2 → v3](#revision-log-v2--v3) and [v1 → v2](#revision-log-v1--v2).
 
 Design principle: **the deterministic core produces a complete, valid `output.csv` with no API key.** The Gemini layer is optional and improves question parsing, creative inspection and wording. **The model never sets a number.** Allocations, metrics, statuses, limit checks and every number quoted in text come only from the core's facts packet. Every model call is cached, rate-limited and resumable because the free tier has strict request quotas.
 
 ---
+
+## Revision log (v3 → v4)
+
+Checked against `dataset/marketing_requests.csv` (500 scored requests) and `sample_output.csv`.
+
+| # | v3 said | Finding | v4 fix |
+|---|---|---|---|
+| R24 | Calculators and rationale templates per question type, derived from the 37 samples | The scored questions follow repeated templates that the samples barely cover. A two-pass regex classifies 498 of 500: 426 by opening phrase (16 types) and 72 free-form ones by keyword (4 types). Only 329 of the 500 question texts are distinct | **Question taxonomy (§2.5)** built from the scored file, with a handler, calculators and template per type, and a coverage report that fails the build if any scored case is unclassified. The rule extractor only sees the residue (2 cases: case_162, case_303) |
+| R25 | Calculators: pp cushion, +1 stress, outcomes/$100, net/$, min-outcome, test shortfall | Scored types need more: funnel-to-outcome share (proxy_metric_credit, funnel_disagreement: 46 cases), a delivery-dimension breakdown (next_spend_breakdown: 44), a benchmark comparability check (benchmark_validity: 57), block projections (block_quote: 12), a language match (language_ab: 6) | Add `funnel_to_outcome_share`, `dimension_breakdown`, `comparability_check`, `projected_block_outcomes`, `language_match` (§2.3) |
+| R26 | The model only writes text | 63 cases (placement_review 20 + creative_compliance 43) turn on whether the shipped creative contains a required element ("check the actual image against the placement note"). That is a qualify/reject input, not text | **Creative check** component: copy/CTA regex first, then the cached media description, then a structured model verdict `{ad_id, requirement, present: yes/no/unclear, evidence}`. Cached per (media file, requirement), which doesn't depend on `as_of`. With no model or `unclear`, the ad is **not funded** and the rationale says why |
+| R27 | R12: "numbers can't fail because the model never writes them" | Contradicted by R20: model text quotes numbers | R12 marked superseded by R20 |
+| R28 | Validator extracts `$`, `%`, counts, dates, timestamps | Samples write counts as words ("one return in 16", "four late orders") | Validator also maps number words zero–twenty to digits; the writer prompt asks for digits |
+| R29 | Open: does the brief's testing allowance cap `available_for_test_usd`? | case_636: 150 − 90 = 60 available, cost 2 × 25 = 50, `fits_budget: true`. case_637: 150 − 120 = 30 available, `fits_budget: false` | **Resolved:** `available_for_test_usd` = budget − rollout allocations |
+| R30 | "Which Gemini model to use" open | Model list retrieved from the key | **Model configuration (§3.1):** pin `gemini-3.8-flash`; no `-latest` aliases or preview models; thinking level low for the writer; estimated cost reported at paid rates even though the free tier is $0 |
 
 ## Revision log (v2 → v3)
 
@@ -37,7 +51,7 @@ Each finding was checked against `dataset/sample_output.csv`, `dataset/sample_ma
 | R9 | "Test cost in comparisons_json" | No formula for fit and timing | `estimated_cost_usd` = both arms + fees; `available_for_test_usd` = budget − rollout; `fits_deadline` = as_of + delivery days + settle/report days ≤ result date |
 | R10 | Usage logged per call; `--resume` across days | A final run served from the cache would report ~0 tokens, but `usage_report.md` must describe the final full run | Cache entries store their original token usage. The final run is **one invocation**; the report splits fresh calls from cached replays and gives the totals for both |
 | R11 | `traces/case_id.json` with no schema | The evaluator and code.zip both depend on what a trace holds | Trace schema defined in §3 |
-| R12 | Validator failure → whole case falls back to template | One bad text field would throw away the good model output | Per-field fallback; numbers can't fail this way because the model never writes them |
+| R12 | Validator failure → whole case falls back to template | One bad text field would throw away the good model output | Per-field fallback; numbers can't fail this way because the model never writes them. **Superseded by R20 (v3)** |
 | R13 | Evaluator compares a "sample run output" to the samples | No path given; risk of overwriting the root `output.csv` | Sample runs write to `code/runs/sample_output.csv`; only the scored run writes the root `output.csv` |
 | R14 | Open questions: column names, delivery dates, `effective_on` | Now answered by the data | Moved to "Resolved"; new open questions listed |
 
@@ -73,6 +87,7 @@ flowchart TD
         CACHE[("Response cache<br/>prompt hash + stored usage")]
         MCACHE[("Media descriptions<br/>batched, once per file")]
         TPL["Rationale + text templates<br/>per question type"]
+        CHECK["Creative check<br/>requirement vs copy + media"]
     end
 
     VAL["Validator<br/>recompute numbers, number-in-facts check,<br/>contract checks"]
@@ -89,6 +104,10 @@ flowchart TD
     RULES -- "unmatched text" --> EXTRACT --> RULES
     LOAD --> RET --> GATE1 --> MET --> ALLOC
     RULES --> ALLOC
+    RULES -- "creative requirement" --> CHECK
+    MCACHE --> CHECK
+    CHECK <--> CACHE
+    CHECK -- "present / absent / unclear" --> ALLOC
     MET --> CMP
     RULES --> CMP
     ALLOC --> CALC
@@ -119,7 +138,8 @@ What each part owns:
 | Component | Responsibility | Needs API key? |
 |---|---|---|
 | Loader | Open the 9 SQLite files read-only, load requests, parse briefs (primary metric, qualifying outcome, budget, testing allowance, deadline rule) | No |
-| Rule parser | Classify the question and extract extra rules (min outcomes, reference delivery, block quotes, test prices and fees, contribution terms, result date) with regex | No |
+| Rule parser | Classify the question into a §2.5 type and extract extra rules (min outcomes, reference delivery, block quotes, test prices and fees, contribution terms, result date) with regex | No |
+| Creative check | For placement-review and creative-compliance types: decide whether each ad's shipped copy or media contains the required element. Regex on copy first, then a cached structured model verdict; `unclear` or no model → not funded | Partly (optional) |
 | Rule extractor | Only for question text the regex can't match: returns the same JSON schema, validated against IDs and amounts that appear in the question. One case per call | Yes (optional) |
 | Retrieval tools | One function per table, each `as_of`-filtered, returning rows plus source IDs | No |
 | Measurement gate | Map `measurement_definition` and `settles_on` to a usable/unusable verdict and a status | No |
@@ -218,7 +238,13 @@ Each calculator is a pure function of the facts. Results go into the facts packe
 | `outcomes_per_100` | 100 × outcomes / spend | `max_confirmed_outcomes` ranking and wording |
 | `net_per_dollar` | net / spend | `net_value` ranking and wording |
 | `min_outcome_check` | outcomes ≥ the request's minimum → pass/fail plus the gap | "At least N outcomes" requests |
-| `test_shortfall` | `estimated_cost_usd` − `available_for_test_usd` (≤ 0 means it fits), plus timing slack in days | Proposed-test feasibility |
+| `test_shortfall` | `estimated_cost_usd` − `available_for_test_usd` (≤ 0 means it fits), plus timing slack in days. `available_for_test_usd` = budget − rollout (R29) | Proposed-test feasibility |
+| `funnel_to_outcome_share` | qualifying outcomes ÷ funnel count (clicks, installs, starts) per ad × scope, in percent | Proxy vs real result |
+| `dimension_breakdown` | pooled spend, outcomes and CPO grouped by one scope dimension at a time | "Which breakdown matters" |
+| `comparability_check` | same `success_event`, audience, measurement window; peer or archive flag | Benchmark validity |
+| `projected_outcomes` | floor(allocation ÷ CPO) | "How many…" |
+| `projected_block_outcomes` | floor(quote ÷ historical spend × historical outcomes); whole blocks only | Block quotes, fixed options |
+| `language_match` | ad copy language vs scope `language` | Language arms |
 
 **Rationale templates**, one per question type (e.g. `pick_creative`, `block_quote`, `min_outcomes`, `ab_readout`, `test_proposal`, `net_value_lead`), each with slots for the calculator outputs above, for example:
 
@@ -243,6 +269,36 @@ Templates are the no-key output and the per-field fallback. The writer gets the 
 | `ad-limit_` | "{market} {ad} is capped at ${cap}" |
 | `delivery_` | date, spend, impressions, clicks |
 | `ab-test_`, `video-segment_`, `ad_` | the comparison, timestamp window or copy line relied on |
+
+### 2.5 Question taxonomy (from the 500 scored requests)
+
+Two-pass classifier in `rules.py`. **Pass 1** matches the opening phrase of a templated question; **pass 2** matches keywords in free-form questions. Order matters: a question is assigned to the first matching type. `tests/test_taxonomy.py` fails if any scored `case_id` is unclassified or changes type unexpectedly.
+
+| Type | n | What the question tests | Core handler and calculators | Model? |
+|---|---|---|---|---|
+| `benchmark_validity` | 57 | A past or peer report "looks stronger"; is it a fair benchmark? (often names a reference delivery) | `comparability_check` (same success_event, audience, window, ad_source) + normal allocation | No |
+| `next_spend_breakdown` | 44 | "Where would the next spend be backed… explain which breakdown matters" | `dimension_breakdown` (pooled CPO by region, language, platform, device…) | No |
+| `commit_today` | 40 | Commit now, often with a minimum-outcome rule | `min_outcome_check`, pending-arrives-too-late check | No |
+| `creative_earns` | 36 | Plain "which creative earns the next $X" | Allocation, `pp_cushion` | No |
+| `proxy_metric_credit` | 34 | A deck credits a creative on a proxy (clicks, installs, starts) | `funnel_to_outcome_share`, proxy leader vs outcome leader | No |
+| `usable_spend_timing` | 34 | "Which additional spend can we actually use" before a cutoff | Caps, `ad_limits` timing, `settles_on` vs deadline | No |
+| `single_edit_credit` | 30 | Credit one creative edit for a lift | Comparison engine attribution verdict (isolated vs full-ad) | Fallback only |
+| `ab_readout` | 22 | Review an A/B report, assigned-arm readout or assignment audit | Arm metrics, pooling, assignment check | Fallback only |
+| `revise_creative` | 20 | Revise after a weak launch; conditional rules ("only if settled count is zero") | `min_outcome_check` (zero case), proposed test | Writer |
+| `placement_review` | 20 | Fund an existing ad whose creative must show a required element | **Creative check** | Yes (verdict) |
+| `max_outcomes_count` | 18 | "How many…" outcomes can the budget buy | `projected_outcomes` (floor), `projected` status | No |
+| `net_value_lead` | 16 | Which product leads on contribution; per-ad terms in text | `net_per_dollar`, net ≤ 0 guard | No |
+| `split_markets` | 16 | Split $X across markets | Allocation | No |
+| `test_pricing` | 15 | Price a test per arm / from a placement quote | `test_shortfall`, timing slack | Writer |
+| `block_quote` | 12 | Whole signed blocks or fixed booking options | `projected_block_outcomes` = floor(quote ÷ historical spend × outcomes) | No |
+| `funnel_disagreement` | 12 | Why the early count and the final result disagree | `funnel_to_outcome_share` | No |
+| `creative_compliance` (pass 2) | 43 | Check the actual image, clip or copy against a signed note, handoff or clearance | **Creative check**, `video_segments` window | Yes (verdict) |
+| `audit_gate` (pass 2) | 12 | A source, routing or practice audit must pass before funding | Audit gate (floor check) before allocation | No |
+| `ab_readout_freeform` (pass 2) | 11 | Free-form experiment readout ("what did the comparison establish") | As `ab_readout` | Fallback only |
+| `language_ab` (pass 2) | 6 | Language arms (Telugu, Spanish) | `language_match`: copy language **and** audience language setting | Fallback only |
+| residue | 2 | case_162, case_303 | Rule extractor | Yes |
+
+Model-call estimate from this table: the creative check covers about 63 cases, but verdicts are cached per (media file, requirement), so far fewer calls. Writer calls run only for types marked "Writer" or with creative or test content. Every other type is fully deterministic with templates.
 
 ---
 
@@ -280,9 +336,23 @@ Quota-saving choices:
 6. **Resumable during development.** `--resume` skips cases that already have a trace, so you can fill the cache over several days.
 7. **One final run.** The submitted `output.csv` comes from a single invocation (cache replays plus any fresh calls). `usage_report.md` reports fresh calls, cached replays (with their stored token counts) and template fallbacks separately.
 
+### 3.1 Model configuration
+
+| Setting | Value | Why |
+|---|---|---|
+| Model ID | `gemini-3.8-flash` (pinned in `config.py`) | Stable (not preview), Flash-class, accepts text, image, video and PDF, available on the free tier |
+| Avoid | `*-latest` aliases, `*-preview`, Pro/Gemini 4 models | Aliases change under you; preview models have tighter limits; Pro and Gemini 4 aren't on the free tier or burn quota fast |
+| Thinking level | low for writer and creative check | Thinking tokens count as output and use quota |
+| Temperature | 0 | Reproducible cache keys and outputs |
+| Fallback model | none by default | One model keeps `usage_report.md` simple. If a cheaper Lite model is added later, report it per model |
+| Rate limits | read from AI Studio before phase 7 and set in `config.py` (RPM, RPD) | Limits are per project, per model; RPD resets at midnight Pacific |
+| Cost in `usage_report.md` | actual = $0 (free tier); **estimated** = tokens × paid rate at the time of the run | The report asks for estimated cost, which still needs a rate |
+
+Free-tier prompts may be used to improve Google's products. The dataset is synthetic and contains no secrets, so this is acceptable here. Never send `.env` contents or local paths.
+
 ### Validator: numbers in model text
 
-1. Extract tokens from each model-written field: money (`$12`, `$6.50`), percentages and pp, plain counts, dates (`Jun 8`, `2026-06-08`) and timestamps (`00:03–00:04`).
+1. Extract tokens from each model-written field: money (`$12`, `$6.50`), percentages and pp, plain counts, number words zero–twenty ("one", "four"), dates (`Jun 8`, `2026-06-08`) and timestamps (`00:03–00:04`). The writer prompt asks for digits.
 2. Normalise each token and look it up in the facts packet (values, calculator outputs, the request row, citable timestamps), allowing ±0.01 for rounding and also matching the value rounded to whole numbers.
 3. Any token not found → replace that field with its template and record `{field, token}` in `validator.replaced`.
 4. Also check that each `source_id` in the text or evidence refs exists in the case's retrieved rows.
@@ -347,7 +417,7 @@ Reported per case and as totals (target: 37 of 37 before the Gemini layer is bui
 ```text
 code/
 ├── main.py                  # entry point: python3 code/main.py [--llm on|off] [--resume] [--cases ...] [--input ...]
-├── config.py                # paths, model name, rate limits (no secrets)
+├── config.py                # paths, pinned model ID, thinking level, RPM/RPD (no secrets)
 ├── requirements.txt
 ├── .env.example             # GEMINI_API_KEY=  (real .env never zipped)
 ├── README.md
@@ -357,10 +427,11 @@ code/
 │   ├── measurement.py       # measurement_definition / window gate → status
 │   ├── metrics.py           # pooling (mixed rule), primary/secondary values, limit check
 │   ├── limits.py            # ad_limits selection, unit → dollar caps
-│   ├── rules.py             # question-type classifier + rule extraction (regex)
+│   ├── rules.py             # two-pass question taxonomy (§2.5) + rule extraction (regex)
 │   ├── handlers/            # one module per question type
 │   ├── allocator.py         # qualify, rank, greedy whole-dollar fill
 │   ├── comparisons.py       # A/B arm results, attribution, test cost + timing
+│   ├── creative_check.py    # required element vs copy/media; cached structured verdicts
 │   ├── calculators.py       # pp cushion, +1 stress, outcomes/$100, net/$, min-outcome, test shortfall
 │   ├── facts.py             # facts packet assembly (the only number source for text)
 │   ├── builders.py          # JSON columns per builder spec
@@ -385,20 +456,21 @@ code/
     ├── test_samples.py      # 37-sample regression
     ├── test_pooling.py      # mixed settled/pending (case_58 pair)
     ├── test_measurement.py  # gate no-misfire on samples + synthetic partial/unavailable rows
-    └── test_calculators.py
+    ├── test_calculators.py
+    └── test_taxonomy.py     # all 500 scored cases classified; expected type counts
 ```
 
 ---
 
 ## 6. Build order (no key needed until phase 7)
 
-1. **Schemas and loader.** Write `loader.py` and `retrieval.py` for all 9 tables with `as_of` filtering.
+1. **Schemas, loader, taxonomy.** Write `loader.py` and `retrieval.py` for all 9 tables with `as_of` filtering, and the two-pass classifier with `test_taxonomy.py` (498/500 + residue). Locate where the "signed note / handoff / clearance / production sign-off / audit" facts live in the data.
 2. **Measurement gate and limits.** List the distinct `measurement_definition` and `ad_limits.reason` texts, build the keyword map, hand-check it on scored cases, and write `limits.py`.
 3. **Metric engine.** Reproduce the case_01 numbers ($6 and $9 per order, 12% / 4% / 3.33% / pending), the case_12 net values (436 / 343 / 150) and the case_03 count (17). Add the pooling test on case_58.
 4. **Allocator.** Reproduce case_01 ($55 / $110 / $15), case_02 ($77 / $77 / $17), case_16 ($30 + $45 in `scope_93`, $89, $36 left) and case_26 ($25 + $50 in `scope_70`, $87, $0 left).
 5. **Calculators, facts packet, builders, templates.** Builder output must meet the sample-regression pass criteria on all 37 samples.
 6. **Comparisons, validator, writer, traces.** Full deterministic `output.csv` for all 500 cases; evaluator v1.
-7. **Gemini layer.** Batched media descriptions first (one-time), then the extractor for unmatched rules, then the writer (one case per call, number check on).
+7. **Gemini layer.** Batched media descriptions first (one-time), then creative-check verdicts (cached per media file × requirement), then the extractor for the residue, then the writer (one case per call, number check on).
 8. **Final full run.** One invocation, then the evaluation report, usage report, README and packaging.
 
 ## Open questions
@@ -409,12 +481,15 @@ Resolved by the data:
 - Delivery dates: no client delivery is dated after `as_of`, so `reported_on` filtering is enough.
 - `ad_limits.effective_on`: in scored cases, a limit takes effect either by `as_of` or after the deadline, never in between. Apply rows with `effective_on ≤ decision_deadline`; the 68 later rows are ignored.
 - Several ads per scope: yes (case_16, case_26), and the greedy fill reproduces both (v3).
+- Testing allowance: `available_for_test_usd` = budget − rollout (case_636, case_637) (v4).
+- Gemini model: `gemini-3.8-flash`, pinned (v4).
 - Whole dollars: every sample allocation and remainder is a whole number; budgets and caps in the data are too (v3).
 - `max_confirmed_outcomes` / `net_value` primary metric: count/confirmed and total net USD (v3).
 
 Still open:
 
 - Unit caps (`remaining_capacity`): use observed CPO or a stated rate when converting to dollars? Floor the result to whole dollars either way.
-- Does the brief's testing allowance also cap `available_for_test_usd`, or only the post-rollout remainder? The problem statement names only the remainder.
 - Ranking ties: confirm the tie-break (qualifying count, then `ad_id`) against samples in phase 4.
-- Which Gemini model to use, and its current free-tier limits (check before phase 7).
+- Free-tier RPM/RPD for `gemini-3.8-flash` on this project (read in AI Studio before phase 7).
+- Where do the "signed placement note", "handoff", "clearance", "production sign-off" and audit results live? (Likely `ad_limits.reason`, `measurement_definition` or scope fields; confirm in phase 1.) The creative check and audit gate depend on it.
+- Taxonomy edge cases: confirm the residue (case_162, case_303) and that pass-1 order doesn't misfile questions that match two templates.
