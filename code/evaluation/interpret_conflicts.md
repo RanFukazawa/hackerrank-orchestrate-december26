@@ -1,13 +1,190 @@
 # Interpretation layer: regex vs LLM
 
-Model `gemini-3.8-flash`. A conflict is a disagreement on a numeric field or a gate effect. With `--interpret llm` the core keeps the regex reading of a conflicting text until its item ID is listed in `code/docs/interpret_review.md` (`prompt fixed` or `regex error`, never a per-case override); agreeing readings are used as they are.
+Model `gemini-3.8-flash`. A conflict is a disagreement on a numeric field or a gate effect. With `--interpret llm` the core keeps the regex reading of a conflicting text until its item ID is listed in `code/docs/interpret_review.md` (`prompt fixed` or `regex error`, never a per-case override); agreeing readings are used as they are. Reviewer findings on these conflicts: `code/evaluation/interpret_notes.md`.
 
 | kind | texts | LLM readings | regex fallback | agree | disagree | conflicts |
 |---|---|---|---|---|---|---|
-| question | 366 | 0 | 366 | 0 | 0 | 0 |
+| question | 366 | 366 | 0 | 279 | 87 | 0 |
 | limit | 263 | 263 | 0 | 165 | 98 | 5 |
 | definition | 166 | 166 | 0 | 166 | 0 | 0 |
 | audit | 205 | 205 | 0 | 202 | 3 | 0 |
+
+## question: 0 conflicts, 87 other disagreements
+
+- **differs** `q_85cadd089c`: type: llm='ab_readout' regex='ab_readout_freeform'
+  - text: Decide whether Texas should finance the newer LinkedIn sandbox ad for the next enrollment. Reconstruct the assigned-arm readout and verify what has actually passed the first-publication check. Say how to revise the comparison or what to wai
+- **differs** `q_630b206847`: type: llm='block_quote' regex='net_value_lead'; llm_only rule kinds: llm=['leave_open_if', 'max_options'] regex=None
+  - text: CHAGEE has one Los Angeles pickup placement and finance now cares about contribution from the whole pickup basket. Use the signed contribution terms for each ad and choose the better economic booking inside the cancellation ceiling. Count e
+- **differs** `q_610f5be5c3`: type: llm='split_markets' regex='max_outcomes_count'
+  - text: The client has $125 left. How many dollars can go into next week's budget to support first submitted reviews of passing agent changes, and how would you test the second variant later? The shared cap covers ad_135 and ad_136 together. The sh
+- **differs** `q_390092a9db`: type: llm='ab_readout_freeform' regex='test_pricing'; llm_only rule kinds: llm=['test_price'] regex=None
+  - text: Fanout wants first-time workspaces to publish to both channels. Recommend a text-only A/B test for the workspace prompt. Use the mature evidence to fund the approved rollout placements in US Eastern and US Pacific up to their applicable cap
+- **differs** `q_c3aa8f3007`: type: llm='placement_review' regex='creative_compliance'
+  - text: LA store ops has sent the final pickup availability note for CHAGEE. Which image can we put into the placement today, and what visual element should carry over to a refresh? Use the current cancellation review as well. A paid order counts o
+- **differs** `q_ddb4728af8`: type: llm='placement_review' regex='creative_compliance'
+  - text: Finance wants to reserve the Northeast Ramp follow-up before the review closes. Which supplied ad is actually eligible for that slot and what should remain in the artwork? Check the current sign-off against both the artwork and CTA. Count a
+- **differs** `q_f66a07d323`: type: llm='ab_readout' regex='ab_readout_freeform'
+  - text: Samsung has a strong Fold8 challenger result. Decide which version earns the next California booking and which part of the gain can be carried forward. Use the experiment delivery and household eligibility audit to specify any rerun. Count 
+- **differs** `q_961465c53c`: type: llm='none' regex='max_outcomes_count'
+  - text: The client has $145 left. How many dollars can go into next week's budget to support verified first published working projects, and how would you test the second variant later? The shared cap covers ad_113 and ad_114 together. The shared ca
+- **differs** `q_5db7d1818b`: type: llm='block_quote' regex='net_value_lead'; llm_only rule kinds: llm=['block_quote', 'leave_open_if', 'max_options'] regex=None
+  - text: The California Nike team has reserved one Air Monarch IV media block. Compare the signed per-order contribution, the expected retained mix and the incentive before recommending which ad should fill it. Count an eligible paid and fulfilled A
+- **differs** `q_5901a7f2b5`: type: llm='ab_readout' regex='ab_readout_freeform'
+  - text: California has a proposed change to the Nike size message. Use the completed comparison and the latest returns review to decide what goes live, and say what the test supports even if the better sales result cannot ship. If needed, propose o
+- **differs** `q_504216b0f7`: type: llm='placement_review' regex='creative_compliance'
+  - text: The Renault client is opening a Greater London consideration slot. Use its signed creative and destination conditions to decide which existing unit to reserve. Say what the caption and button need to retain. Credit an eligible business once
+- **differs** `q_0e714a1a97`: type: llm='none' regex='ab_readout_freeform'
+  - text: IKEA has $120 left for eligible New York City anchoring kit requests. The delivery dashboard has a newer result than the eligibility team's signed seven-day reconciliation. The account counts one eligible request per household within seven 
+- **differs** `q_161496e606`: type: llm='none' regex='max_outcomes_count'
+  - text: The client has $125 left. How many dollars can go into next week's budget to support first submitted reviews of passing agent changes, and how would you test the second variant later? The shared cap covers ad_135 and ad_136 together. The sh
+- **differs** `q_0458acc35e`: type: llm='none' regex='max_outcomes_count'
+  - text: The client has $120 left. How many dollars can go into next week's budget to support verified first sandbox campaigns published, and how would you test the second variant later? The shared cap covers ad_131 and ad_132 together. The shared c
+- **differs** `q_2bef6ef931`: type: llm='ab_readout_freeform' regex='creative_compliance'
+  - text: The California Fold8 team wants to renew one of the two edits actually shown to switchers. Check the video playback window and check the current brief for the placement. How much of the observed lift can the team use, and what should a foll
+- **differs** `q_35a85c8158`: type: llm='ab_readout' regex='ab_readout_freeform'
+  - text: Seattle needs one version of the Starbucks pickup ad for the next booking. Review the two delivery blocks behind the reported caption lift. Can we credit the new opening and promote it, or does the next test need a different assignment? Cou
+- **differs** `q_16623eafed`: type: llm='none' regex='max_outcomes_count'
+  - text: The client has $130 left. How many dollars can go into next week's budget to support first verified assigned workflows after install, and how would you test the second variant later? The shared cap covers ad_139 and ad_140 together. The sha
+- **differs** `q_ab504e1bc2`: type: llm='ab_readout' regex='creative_compliance'
+  - text: Seattle has one pickup slot left. Which existing version can we book under the latest placement approval? Use the clip itself and the video segment report to recommend what to bring into the opening of a later test. Count only first paid ap
+- **differs** `q_fd1f62c9cb`: type: llm='creative_compliance' regex='test_pricing'
+  - text: We need a London Cadbury Secret Santa placement that works without sound. Check the signed production note against what is actually visible in the first seconds. Which version is bookable, and which on-screen wording must be retained? A cla
+- **differs** `q_46f0195ae8`: type: llm='ab_readout' regex='creative_compliance'
+  - text: Postman needs one guide placement for its US engineering audience. The two thumbnails look almost the same at a glance. Inspect their covers and the active handoff, explain the completed comparison, and propose a clean audience-message test
+- **differs** `q_d2fddaddc2`: type: llm='ab_readout' regex='creative_compliance'
+  - text: The Northeast Cursor account is choosing which starter exercise promo can be booked. Check the portion viewers saw and the current production clearance. Interpret the existing experiment and propose one change the client could actually test
+- **differs** `q_edac142239`: type: llm='ab_readout' regex='creative_compliance'
+  - text: Seattle is reopening its pickup placement. Which of the delivered Starbucks cuts should run next, and what did the comparison actually establish? Check what played in the placement and the current creative handoff. Credit one first paid app
+- **differs** `q_da52567be5`: type: llm='commit_today' regex='max_outcomes_count'
+  - text: The client has $140 left. How many dollars can go into next week's budget to support unique intended PDF downloads, and how would you test the second variant later? The shared cap covers ad_24 and ad_25 together. The shared cap published an
+- **differs** `q_7035f5d6dc`: type: llm='ab_readout' regex='creative_compliance'
+  - text: The Northeast GitHub Copilot exercise has an available creative slot. Reconcile the served cut with the live brief, summarize the completed comparison, and propose a clean next edit that keeps the required screen. Credit the first verified 
+- **differs** `q_89ff8d7ad2`: type: llm='placement_review' regex='creative_compliance'
+  - text: Product wants to show DailyObjects shoppers the color choices before the fit detail. With the Mumbai slot in the current placement note, can we use the existing gallery or only the in-hand shot? Give the amount and which cards should surviv
+- **differs** `q_1268b0683d`: type: llm='placement_review' regex='creative_compliance'
+  - text: IKEA has a single New York wall-anchoring placement under review. Inspect the delivered safety artwork and apply the current trafficking note. State what the existing comparison supports and a next edit that can be tested inside the clearan
+- **differs** `q_dfdc057c13`: type: llm='usable_spend_timing' regex='max_outcomes_count'
+  - text: The client has $120 left. How many dollars can go into next week's budget to support unique confirmed AI factory guide downloads, and how would you test the second variant later? The shared cap covers ad_46 and ad_47 together. The shared ca
+- **differs** `q_01560454ee`: type: llm='usable_spend_timing' regex='max_outcomes_count'
+  - text: The client has $150 left. How many dollars can go into next week's budget to support receipt-verified eligible in-store purchases, and how would you test the second variant later? The shared cap covers ad_72 and ad_71 together. The shared c
+- **differs** `q_ba9a37aed6`: type: llm='ab_readout' regex='ab_readout_freeform'
+  - text: For the Northeast GitHub exercise, reconstruct the opening-line experiment before we assign the next spend. Does the new line improve verified completion for this cohort, and what part of the design would you change if the evidence is incon
+- **differs** `q_7120448b22`: type: llm='split_markets' regex='max_outcomes_count'
+  - text: The client has $145 left. How many dollars can go into next week's budget to support verified first published working projects, and how would you test the second variant later? The shared cap covers ad_113 and ad_114 together. The shared ca
+- **differs** `q_d49234eee1`: type: llm='ab_readout' regex='creative_compliance'
+  - text: Stripe needs one US Eastern Payment Link placement. Compare the video viewers received with the current account clearance, then separate the A/B result from the effect of any single element. Give a controlled follow-up for the approved vers
+- **differs** `q_54d9b0b320`: type: llm='split_markets' regex='max_outcomes_count'
+  - text: The client has $120 left. How many dollars can go into next week's budget to support first paid delivered eligible app orders, and how would you test the second variant later? The shared cap covers ad_85 and ad_86 together. The shared cap p
+- **differs** `q_57dc12be3b`: type: llm='split_markets' regex='max_outcomes_count'
+  - text: The client has $140 left. How many dollars can go into next week's budget to support first completed assigned test-mode checkouts, and how would you test the second variant later? The shared cap covers ad_107 and ad_108 together. The shared
+- **differs** `q_a8efeef033`: type: llm='ab_readout' regex='creative_compliance'
+  - text: The Hyderabad account has two near-identical first-order assets. Check the actual delivered message and the current placement handoff before releasing the budget. State what the comparison supports and a useful next test inside the approved
+- **differs** `q_05f3b005dd`: type: llm='ab_readout' regex='creative_compliance'
+  - text: The Atlanta grocery account needs one approved first-basket creative. The archive includes masters with shared footage. Inspect the served playback windows and the latest handoff. Explain what ran, what the trial measured, and a clean next 
+- **differs** `q_730ed48106`: type: llm='split_markets' regex='max_outcomes_count'
+  - text: The client has $140 left. How many dollars can go into next week's budget to support unique intended PDF downloads, and how would you test the second variant later? The shared cap covers ad_24 and ad_25 together. The shared cap published an
+- **differs** `q_b385cb4084`: type: llm='split_markets' regex='max_outcomes_count'
+  - text: The client has $120 left. How many dollars can go into next week's budget to support unique confirmed AI factory guide downloads, and how would you test the second variant later? The shared cap covers ad_46 and ad_47 together. The shared ca
+- **differs** `q_bc7512f810`: type: llm='split_markets' regex='max_outcomes_count'
+  - text: The client has $140 left. How many dollars can go into next week's budget to support first completed assigned test-mode checkouts, and how would you test the second variant later? The shared cap covers ad_107 and ad_108 together. The shared
+- **differs** `q_1385425671`: type: llm='ab_readout_freeform' regex='test_pricing'; llm_only rule kinds: llm=['result_date'] regex=None
+  - text: The Secret Santa review is on December 13. After reserving the eligible London and West Midlands placements, can Cadbury put the poster instructions earlier in the booth cut and have a result by that review? Use the actual footage and the l
+- **differs** `q_923c8737e4`: type: llm='block_quote' regex='net_value_lead'; llm_only rule kinds: llm=['leave_open_if', 'max_options'] regex=None
+  - text: The Los Angeles CHAGEE pickup campaign has been asked to pay back its own media cost. Compare the signed whole-order contribution for each approved booking and say whether either is worth reserving. Credit one paid and fulfilled featured ti
+- **differs** `q_0c9b14df16`: type: llm='ab_readout' regex='test_pricing'; llm_only rule kinds: llm=['test_price'] regex=None
+  - text: Renault wants small-fleet buyers to arrive for the right electric van at a participating dealer. Recommend an A/B test of a clearer booking cue. Use the mature evidence to fund the approved rollout placements in Greater London and West Midl
+- **differs** `q_b536c2398b`: type: llm='ab_readout' regex='max_outcomes_count'
+  - text: The client has $120 left. How many dollars can go into next week's budget to support verified first sandbox campaigns published, and how would you test the second variant later? The shared cap covers ad_131 and ad_132 together. The shared c
+- **differs** `q_e940b9d173`: type: llm='ab_readout' regex='max_outcomes_count'
+  - text: The client has $130 left. How many dollars can go into next week's budget to support first verified assigned workflows after install, and how would you test the second variant later? The shared cap covers ad_139 and ad_140 together. The sha
+- **differs** `q_b05a71b3e6`: type: llm='ab_readout' regex='max_outcomes_count'
+  - text: The client has $150 left. How many dollars can go into next week's budget to support receipt-verified eligible in-store purchases, and how would you test the second variant later? The shared cap covers ad_72 and ad_71 together. The shared c
+- **differs** `q_92c2c53f29`: type: llm='block_quote' regex='net_value_lead'; llm_only rule kinds: llm=['leave_open_if', 'max_options'] regex=None
+  - text: Which Northeast Creme Bar placement offers the larger positive contribution on retained baskets? Finance signed the economics for both options. Use the published offer credit and media cost, and apply the substitution ceiling before ranking
+- **differs** `q_9ca7d58071`: type: llm='ab_readout' regex='max_outcomes_count'
+  - text: The client has $120 left. How many dollars can go into next week's budget to support first paid delivered eligible app orders, and how would you test the second variant later? The shared cap covers ad_85 and ad_86 together. The shared cap p
+- **differs** `q_27bff9bff5`: type: llm='placement_review' regex='creative_compliance'
+  - text: Can we fill Seattle's pickup placement without commissioning a new asset? Confirm which current version meets the signed placement note, even if the other version has more creative evidence. Suggest one wording change if we test this placem
+- **differs** `q_5a43b55fcf`: type: llm='block_quote' regex='net_value_lead'; llm_only rule kinds: llm=['block_quote', 'leave_open_if', 'max_options'] regex=None
+  - text: The Atlanta grocery team now needs a booking that justifies its spend after the first-order credit. Which full placement yields the highest positive contribution from qualifying baskets without breaching substitution limits? Credit the firs
+- **differs** `q_4fcc726fbe`: type: llm='audit_gate' regex='language_ab'; llm_only rule kinds: llm=['other'] regex=None
+  - text: Stripe must commit today's budget for the US Eastern Payment Link rollout. Both English and Spanish arms used the same video. Find the latest routing audit for the Spanish delivery. It covers a fixed 100-checkout cohort: 98 have been adjudi
+- **differs** `q_bca614b435`: type: llm='audit_gate' regex='language_ab'; llm_only rule kinds: llm=['other'] regex=None
+  - text: Stripe must commit today's budget for the US Eastern Payment Link rollout. Both English and Spanish arms used the same video. Find the latest routing audit for the Spanish delivery. It covers a fixed 100-checkout cohort: 98 have been adjudi
+- **differs** `q_08c2b4f2f8`: type: llm='usable_spend_timing' regex='none'
+  - text: Boston's cheaper Starbucks video is on the booking list and Seattle has a video and a text ad under review. Divide the $180 using the completed Boston comparison and the Seattle reports visible at cutoff. Explain why the pending Seattle tex
+- **differs** `q_1d5bdc71ac`: type: llm='split_markets' regex='none'
+  - text: An IKEA reviewer copied the 30 Chicago kit requests into the approval sheet. Find the delivery those requests came from and check whether that audience can be booked. Put together the New York and Chicago allocation with the $171 on hand an
+- **differs** `q_bcf14879f2`: type: llm='split_markets' regex='none'
+  - text: Target has a Chicago holiday pickup slot open. The Chicago creative with the most eligible fulfilled units also logged late orders. Work out the largest number of late orders that its reviewed cohort could tolerate under the limit. Then boo
+- **differs** `q_59f310a075`: type: llm='usable_spend_timing' regex='none'
+  - text: Store ops needs a Seattle Starbucks booking today. One uninstall report will arrive tomorrow. Using only today's evidence, choose the pickup ad and check whether tomorrow's pending variant would beat it on cost per fulfilled order if that v
+- **differs** `q_8b03522046`: type: llm='split_markets' regex='none'
+  - text: Cadbury can still book ads around participating Secret Santa posters in Greater London and the West Midlands. Turn the confirmed gift claims for your two selected placements into claims per $100 of observed ad spend so the field team knows 
+- **differs** `q_30f0d9cfa9`: type: llm='funnel_disagreement' regex='none'
+  - text: Postman's account lead wants one cost-per-download figure for the ad you would renew across the United States and Canada. Build it from the two approved deliveries and explain how that figure differs from the form-submission story. Then spl
+- **differs** `q_94999a18a8`: type: llm='funnel_disagreement' regex='none'
+  - text: The AT&T deck counts individual phone activity. Billing will credit a household after all four lines are active and the required ports are complete. Approve the Dallas-Fort Worth and Houston bookings from the $200 available. Give billing th
+- **differs** `q_e1dfcfec40`: type: llm='usable_spend_timing' regex='none'
+  - text: Mumbai has one Stack Leatherette buy left before the stock refresh. Select the funded variant, then stress-test its reviewed return rate by counting one additional return in the same cohort. Explain what that would mean for release approval
+- **differs** `q_d177b53df0`: type: llm='split_markets' regex='none'
+  - text: The Apple team wants to reuse one trade-in message across California and New York. Price the bookings independently, then pull the actual copy and cost per eligible estimate for the variant you would run in each market. The client wants to 
+- **differs** `q_c343a6ec55`: type: llm='split_markets' regex='none'
+  - text: A regional buyer can keep the Fold8 creative the same across both bookings if the local evidence supports it. Commit the current budget by market and tell me exactly which placement would still have room if finance released another dollar. 
+- **differs** `q_6dd5b7f986`: type: llm='proxy_metric_credit' regex='none'
+  - text: NVIDIA's Northeast lead brief cites the largest number of confirmed guide downloads, while the account contract imposes a delivery-success floor. Compute the percentage-point gap for that volume leader. Then send the next buy to the qualify
+- **differs** `q_9f84e4f5af`: type: llm='net_value_lead' regex='none'
+  - text: Barnes & Noble has $125 to commit before the playset shipping cutoff. Use the stated retained-order value to show net contribution per dollar of observed ad spend for each bookable winner. Give the buyer the order in which to reserve the el
+- **differs** `q_29a267ced7`: type: llm='usable_spend_timing' regex='none'
+  - text: Ramp needs a signed media plan before the demo-buy deadline. Explain separately what blocks the Northeast and West Coast. Find one pending Northeast candidate the buyer could revisit before the deadline and state what it would need to clear
+- **differs** `q_4a6caef29c`: type: llm='split_markets' regex='none'
+  - text: Fanout's onboarding team sees a high number of scheduled announcements and wants to boost the prompts. Find the Pacific promo with the most confirmed two-channel publishes and check whether it qualifies. Reserve the new inventory for the pr
+- **differs** `q_f7ac9b5586`: type: llm='benchmark_validity' regex='none'
+  - text: Kickoff is tomorrow, and the buyer has funding for the active DraftKings slot in designated area B. A historic area B delivery looks stronger, and area A still shows eligible audiences. Check which area B audience is actually bookable. Expl
+- **differs** `q_7e3e85d0c4`: type: llm='split_markets' regex='none'
+  - text: The Red Bull retailer will take part of the London booking for the cheapest qualifying multipack ad and offers additional eligible capacity elsewhere. Show the order in which you would place the ad-specific London top-up, the West Midlands 
+- **differs** `q_19d44ebfdc`: type: llm='split_markets' regex='none'
+  - text: One Amul market wants to lift the local creative straight into the other parlour's ad slot. Use the wording on the live ads and their current approval records to identify which message can travel and which placement has a hard stop. Give bo
+- **differs** `q_025b34c663`: type: llm='split_markets' regex='none'
+  - text: Renault's dealer review wants to turn the next media reservation into attended Kangoo E-Tech drives. Use the approved Greater London and West Midlands reports. Translate the two funded dealers' reviewed no-show counts into attendance rates 
+- **differs** `q_1c018379c5`: type: llm='usable_spend_timing' regex='none'
+  - text: Amazon Grocery is out of Chicago delivery slots. Atlanta has one candidate with a cheaper fulfilled basket and an unfinished substitution review. Commit the dollars that can be backed now, then explain whether that pending candidate would b
+- **differs** `q_4ec35e30e9`: type: llm='funnel_disagreement' regex='none'
+  - text: Flipkart is deciding whether to extend the payday ads after order starts came in. The same creative may win in Hyderabad and Pune. Show the share of that ad's observed order starts that reached delivery in each approved scope, and build the
+- **differs** `q_58cbf3b595`: type: llm='split_markets' regex='none'
+  - text: Nike wants to know how close the Air Monarch IV recommendations are to the return ceiling before it repeats either buy. Identify the two ads to fund in California and New York and calculate the percentage-point cushion for each. Use retaine
+- **differs** `q_567119e6b9`: type: llm='proxy_metric_credit' regex='none'
+  - text: PUMA's early-access report ranks ads by installs. Find the variant with the most installs in each approved market and check whether those install leaders qualify for a first-order buy. Then allocate the remaining money using the settled Tex
+- **differs** `q_7a8ac4b7c5`: type: llm='funnel_disagreement' regex='none'
+  - text: CHAGEE has run out of Los Angeles pickup slots. In Orange County, the apparent winner on fulfilled volume lost customers after ordering. Compare its cancellations with those of the ad you would actually buy and say how much of the $137 can 
+- **differs** `q_3e041bbb77`: type: llm='audit_gate' regex='creative_compliance'
+  - text: The Stripe handoff shows zero misroutes for one cohort and a blank for another. Decide where to buy the next US Eastern and US Pacific traffic for completed test-mode checkouts. Identify a concrete example of each reporting state and explai
+- **differs** `q_b98108adbb`: type: llm='audit_gate' regex='none'
+  - text: Lovable's West Coast reviewer is treating a result exactly at the quality floor as a rejection. Apply the operator in the request and reserve the supported spend. Then calculate the rate if one of the currently verified projects failed revi
+- **differs** `q_74265b43d9`: type: llm='split_markets' regex='none'
+  - text: JBL's Florida stock note limits one Clips variant, and another buyer wants to move all the money to California. Show a spending order that uses the Florida ad cap once, fills the best California slot, then identifies the remaining Florida d
+- **differs** `q_3c15746e8e`: type: llm='net_value_lead' regex='none'
+  - text: Bose finance wants the Coastal Collection reservations justified after returns. Pick the funded New York and Massachusetts variants and give the observed net contribution for each at the stated unit value. Show the dollar impact if one cred
+- **differs** `q_66c76074ee`: type: llm='split_markets' regex='none'
+  - text: Hershey's is checking whether the next Northeast and Midwest Creme Bar buys have enough room for a substitution error. Commit only to the strongest eligible placements. For each booked cohort, test whether a second substitution inside the s
+- **differs** `q_c4d384af60`: type: llm='benchmark_validity' regex='none'
+  - text: LinkedIn's account team wants to use an overseas signup report to justify the Texas sandbox buy. Identify the highest verified-publish count in the archive and explain why that scope cannot get this money. Show which Texas delivery both ear
+- **differs** `q_f4b34763d4`: type: llm='split_markets' regex='none'
+  - text: Cursor wants a Northeast and West Coast booking before the current review window ends. Find a contrasting pair of clearing ads at market level. Then write a testable sentence that tells developers when to run the starter tests and specify t
+- **differs** `q_cdc5200f6c`: type: llm='proxy_metric_credit' regex='none'
+  - text: The GitHub Copilot install chart is being used to justify the next rollout. Rebuild the comparison around first verified workflow completions for the two funded cohorts. Give their cost per verified workflow and show which current booking c
+- **differs** `q_116fc6ed31`: type: llm='single_edit_credit' regex='none'
+  - text: CHAGEE's designer says the single-cup framing caused the Los Angeles lift. Recover the observed difference in fulfilled pickups at equal spend from the finished test. Decide which still to use for the existing $40 and specify a follow-up th
+- **differs** `q_675d28c2c5`: type: llm='benchmark_validity' regex='none'
+  - text: Meesho's first-order ad mentions free delivery alongside several incentives. The Hyderabad Flipkart buyer wants to borrow that angle for the $50 decision. Read the actual peer creative, identify one bundled incentive and explain why the pee
+- **differs** `q_4b1b0b1bfc`: type: llm='revise_creative' regex='none'
+  - text: Seattle has already assigned the Starbucks spend. Compare CTA clicks per 100 playbacks at the start of the current opening and the later pickup-time selector. Recommend a single opening edit for a future test, give its timestamp, and state 
+- **differs** `q_f9aeba217e`: type: llm='commit_today' regex='none'
+  - text: The cheaper West Midlands Renault dealer has stopped taking appointments. Use the two signed ad limits to place today's $70. Then tell the dealer which route you would ask to reopen to absorb the unused money and support that request with t
+- **differs** `q_efdd66f9c1`: type: llm='test_pricing' regex='none'; llm_only rule kinds: llm=['test_price'] regex=None
+  - text: The release-notes team can reserve an experiment at $25 of media for each arm. First book the current Copilot ad with mature results up to the Northeast rollout cap. Draft a controlled test of the sentence about verification and tell the bu
+- **differs** `q_ed87dc454c`: type: llm='test_pricing' regex='none'; llm_only rule kinds: llm=['test_price'] regex=None
+  - text: Finance wants the Northeast Copilot rollout fully booked up to the signed cap before it considers a copy experiment. Compare the mature workflow results and protect the verification limit. Then sketch the two-arm verification-message test, 
 
 ## limit: 5 conflicts, 93 other disagreements
 
