@@ -10,6 +10,10 @@ Selection rule for one (scope, ad):
     checked in tests). No applicable row -> no ad-specific cap.
 
 Cap rule: the cap is always ``max_spend_usd`` (all 792 rows carry it).
+Verified: where a selected row's reason also states a cap ("cleared up to
+$X", "supports only $X", "can support $X" -> ``cap_in_text_usd``), it equals
+``max_spend_usd`` for every selection over all 537 requests (4 rows, 0
+mismatches; test_limits.CapTextTest), so the column alone is used.
 ``remaining_capacity == 0`` or ``max_spend_usd == 0`` means do not fund.
 """
 from __future__ import annotations
@@ -18,6 +22,7 @@ import logging
 import math
 import re
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Any, Sequence
 
 from .loader import Dataset, Request
@@ -278,8 +283,10 @@ class LimitSelection:
     def remaining_capacity(self) -> int | None:
         return self.selected["remaining_capacity"] if self.selected else None
 
-    @property
+    @cached_property
     def parsed(self) -> dict[str, Any]:
+        """parse_reason of the selected row, computed once. Read it only after
+        ``selected`` is final (select_limit sets it before returning)."""
         return parse_reason(self.selected["reason"]) if self.selected else {}
 
     @property

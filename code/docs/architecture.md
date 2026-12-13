@@ -78,7 +78,7 @@ flowchart TD
     subgraph IN["Inputs: dataset/ (read-only)"]
         REQ["marketing_requests.csv<br/>500 requests"]
         BRIEF["campaign_briefs/*.md<br/>30 briefs"]
-        DB[("9 SQLite DBs")]
+        DB[("8 SQLite DBs + request CSV")]
         MEDIA["media/<br/>60 jpg + 28 mp4"]
     end
 
@@ -151,7 +151,7 @@ What each part owns:
 
 | Component | Responsibility | Needs API key? |
 |---|---|---|
-| Loader | Open the 9 SQLite files read-only, load requests, parse briefs (primary metric, qualifying outcome, budget, testing allowance, deadline rule) | No |
+| Loader | Open the 8 SQLite files read-only, load requests, parse briefs (primary metric, qualifying outcome, budget, testing allowance, deadline rule) | No |
 | Rule parser | Classify the question into a §2.5 type and extract extra rules (min outcomes, reference delivery, block quotes, test prices and fees, contribution terms, result date) with regex | No |
 | Creative check | For placement-review and creative-compliance types: decide whether each ad's shipped copy or media contains the required element. Regex on copy first, then a cached structured model verdict; `unclear` or no model → not funded | Partly (optional) |
 | Rule extractor | Only for question text the regex can't match: returns the same JSON schema, validated against IDs and amounts that appear in the question. One case per call | Yes (optional) |
@@ -505,8 +505,11 @@ Where the code differs from, or adds to, v5. Tests: `python3 -m unittest discove
 
 - **8 SQLite files, not 9.** The ninth source-ID prefix (`case_`) comes from the request CSV.
 - **Limits before qualification.** `limits.select_case_limits` runs first; the selected row supplies the cap, the no-fund block (21 pairs: $0 cap or capacity 0), the creative requirement and any test terms. Totals match v5: 424 pairs, 184 superseded, 116 reported after `as_of`, 68 effective after the deadline; no selected row is provisional or next-window.
-- **Taxonomy counts differ from the §2.5 table in five types** (500/500 still classified, no residue). `test_pricing` 21 (v5 15: seven free-form "signed quote / production note / timeline" questions are now test_pricing), `ab_readout` 18 (22), `audit_gate` 10 (12), `language_ab` 4 (6), `ab_readout_freeform` 12 (11), `creative_compliance` 46 (45). Template-sentence types (`test_pricing`, `block_quote`, `net_value_lead`) are pass 1. Every multi-match, including pass 1 + pass 2, needs an entry in `rules.PRECEDENCE` (3 entries, 23 cases); losing types stay on `Classification.facets`. The pinned counts live in `tests/test_taxonomy.py`.
-- **Sample questions are not in the taxonomy** (36 of 37 match no type), so later phases need a default handler for unclassified input.
+- **Taxonomy counts differ from the §2.5 table in six types** (500/500 still classified, no residue). `test_pricing` 21 (v5 15: seven free-form "signed quote / production note / timeline" questions are now test_pricing), `ab_readout` 18 (22), `audit_gate` 10 (12), `language_ab` 4 (6), `ab_readout_freeform` 12 (11), `creative_compliance` 46 (45). Template-sentence types (`test_pricing`, `block_quote`, `net_value_lead`) are pass 1. Every multi-match, including pass 1 + pass 2, needs an entry in `rules.PRECEDENCE` (3 entries, 23 cases); losing types stay on `Classification.facets`. The pinned counts live in `tests/test_taxonomy.py`.
+- **Sample questions are not in the taxonomy** (36 of 37 match no type; case_24 is creative_compliance). `classify` returns type `None` for them and `rules.handler_key` maps that to `rules.DEFAULT_HANDLER` (`"default"`): plain allocation with no type-specific calculators.
+- **The core never branches on question type.** Loader, retrieval, metrics, limits, allocation and the output/trace builders take the request and the data only; they must not import `rules` or read the classification (a test checks loader, retrieval and limits). Only the type-specific calculators, the answer templates and the creative check use the type. So the 37-sample regression runs the same core path with type `None`.
+- **Reference deliveries (benchmark_validity).** All 57 benchmark_validity questions, and no other scored or sample question, name exactly one `delivery_N` ("Use delivery_1963 as the reference extract"). `rules.extract_reference_delivery_ids` finds them; `retrieval.get_deliveries_by_id` / `get_reference_evidence` fetch them in any scope, with ad source, scope row and `reference_kind`. 40 are the client's own ads in an ineligible scope of the same case (`client`); 17 are peer ads in scopes with no case (`peer`); none is `archive`. A sweep of all 537 requests through peer and reference lookups hits no ambiguous same-date restatement.
+- **Cap text vs column.** Where a selected row's reason states a cap (4 rows over all 537 requests), it equals `max_spend_usd`; the column stays the only cap.
 - **Twin-ad ties (R32), `docs/phase1_twin_ties.md`:** 30 ties, one per case. The selected limit row decides **0**: both twins share the same requirement text and both are fundable. 18 placement-review ties have no limit rows; their requirement is in the question ("Placement approval requires the shipped creative to use …"). The ads catalog (CTA, copy, media count / type) breaks **25 of 30**: 9 fully verified from text, 16 broken but the survivor still needs a visual check, 5 need media inspection (case_101, 237, 257, 513, 614).
 
 ## Open questions

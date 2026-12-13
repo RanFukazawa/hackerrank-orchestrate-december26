@@ -184,5 +184,38 @@ class ParseReasonTest(unittest.TestCase):
             self.assertIsInstance(p["status"], list, lid)
 
 
+class CapTextTest(unittest.TestCase):
+    """A cap stated in the reason text must equal max_spend_usd on every
+    selected row (all 537 requests); limits.py relies on the column alone."""
+
+    def test_text_cap_equals_column_on_every_selected_row(self):
+        ds = shared_dataset()
+        checked, mismatches = [], []
+        for req in ds.requests + ds.sample_requests:
+            sels, _ = select_case_limits(ds, req)
+            for sel in sels.values():
+                text_cap = sel.parsed.get("cap_in_text_usd")
+                if not sel.selected or text_cap is None:
+                    continue
+                checked.append(sel.limit_id)
+                if text_cap != sel.cap_usd:
+                    mismatches.append((req.case_id, sel.limit_id, text_cap,
+                                       sel.selected["max_spend_usd"], sel.selected["reason"]))
+        for m in mismatches:
+            print("\n  CAP MISMATCH %s %s text=%s max_spend_usd=%s\n    %s" % m)
+        print(f"\n  text caps checked on selected rows: {len(set(checked))} distinct "
+              f"({len(checked)} selections), mismatches: {len(mismatches)}")
+        self.assertEqual(mismatches, [])
+        self.assertEqual(len(set(checked)), 4)
+
+    def test_parsed_is_cached(self):
+        from unittest import mock
+        sel = select_limit([row("L1", "2026-01-01", "2026-01-01")], "scope_x", "ad_x",
+                           "2026-01-05", "2026-01-05")
+        with mock.patch("agent.limits.parse_reason", wraps=parse_reason) as spy:
+            sel.summary(); sel.fundable; sel.creative_requirement; sel.test_terms
+            self.assertEqual(spy.call_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

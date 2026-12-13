@@ -138,6 +138,31 @@ def _resolve(types: tuple[str, ...]) -> tuple[str, str]:
     raise TaxonomyError(f"multi-match without precedence entry: {sorted(types)}")
 
 
+_DELIVERY_ID = re.compile(r"\bdelivery_\d+\b")
+
+
+def extract_reference_delivery_ids(question: str) -> list[str]:
+    """Delivery IDs named in the question text, in order, deduplicated.
+
+    In the scored set only benchmark_validity questions name one (57/57, one
+    ID each: "Use delivery_1963 as the reference extract"). Usable for any
+    type, so the core never needs the question type to find them.
+    """
+    return list(dict.fromkeys(_DELIVERY_ID.findall(question)))
+
+
+# Handler dispatch key. Only type-specific calculators, answer templates and
+# the creative check look at this; metrics, limits, allocation and builders
+# never branch on question type. Unclassified questions (36 of the 37 sample
+# questions) use DEFAULT_HANDLER: plain allocation, no type calculators.
+DEFAULT_HANDLER = "default"
+HANDLER_KEYS: tuple[str, ...] = TYPES + (DEFAULT_HANDLER,)
+
+
+def handler_key(c: "Classification") -> str:
+    return c.type or DEFAULT_HANDLER
+
+
 def classify(question: str, strict: bool = True) -> Classification:
     """Assign one question type. With ``strict``, an unresolved multi-match
     raises :class:`TaxonomyError`; otherwise it returns type None."""

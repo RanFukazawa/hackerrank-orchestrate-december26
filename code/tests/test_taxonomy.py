@@ -8,13 +8,15 @@
 Run with -v (or as a script) to print the per-type counts.
 """
 import unittest
+from pathlib import Path
 from collections import Counter
 
 from agent.loader import shared_dataset
-from agent.rules import PRECEDENCE, TYPES, TaxonomyError, classify, match_all
+from agent.rules import (DEFAULT_HANDLER, HANDLER_KEYS, PRECEDENCE, TYPES, TaxonomyError,
+                         classify, handler_key, match_all)
 
 # Counts from this classifier (phase 1). They differ from the v5 table in
-# five types; see code/docs/architecture.md "Implementation notes (phase 1)".
+# six types; see code/docs/architecture.md "Implementation notes (phase 1)".
 EXPECTED = {
     "benchmark_validity": 57, "next_spend_breakdown": 44, "commit_today": 40,
     "creative_earns": 36, "proxy_metric_credit": 34, "usable_spend_timing": 34,
@@ -111,6 +113,38 @@ class TaxonomyTest(unittest.TestCase):
         # must never hit an unresolved multi-match.
         for r in shared_dataset().sample_requests:
             classify(r.question, strict=True)
+
+
+class DefaultHandlerTest(unittest.TestCase):
+    """The core must not depend on question type: sample questions mostly
+    match no pattern and must route to the default handler."""
+
+    def test_unclassified_samples_get_type_none_and_default_handler(self):
+        samples = shared_dataset().sample_requests
+        results = {r.case_id: classify(r.question) for r in samples}
+        none = sorted(c for c, k in results.items() if k.type is None)
+        typed = {c: k.type for c, k in results.items() if k.type is not None}
+        print(f"\n  samples with type None: {len(none)}/{len(samples)}; classified: {typed}")
+        self.assertEqual(len(samples), 37)
+        self.assertEqual(len(none), 36)
+        self.assertEqual(typed, {"case_24": "creative_compliance"})
+        for c in none:
+            k = results[c]
+            self.assertEqual((k.pass_no, k.pass1, k.pass2, k.resolved_by), (None, (), (), None), c)
+            self.assertEqual(handler_key(k), DEFAULT_HANDLER)
+        self.assertEqual(handler_key(results["case_24"]), "creative_compliance")
+
+    def test_handler_keys(self):
+        self.assertEqual(HANDLER_KEYS[-1], DEFAULT_HANDLER)
+        self.assertNotIn(DEFAULT_HANDLER, TYPES)
+        self.assertEqual(set(HANDLER_KEYS), set(TYPES) | {DEFAULT_HANDLER})
+
+    def test_core_modules_do_not_import_rules(self):
+        """loader, retrieval and limits must not see the question type."""
+        import agent.limits, agent.loader, agent.retrieval
+        for mod in (agent.loader, agent.retrieval, agent.limits):
+            src = Path(mod.__file__).read_text(encoding="utf-8")
+            self.assertNotRegex(src, r"\bfrom \.rules\b|\bimport rules\b|\bclassify\(", mod.__name__)
 
 
 if __name__ == "__main__":

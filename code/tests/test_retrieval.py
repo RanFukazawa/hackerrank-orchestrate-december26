@@ -1,9 +1,13 @@
 import unittest
 
 from agent.loader import shared_dataset
+from collections import Counter
+
 from agent.retrieval import (get_ab_tests, get_ad_limit_rows, get_ads, get_case_scopes,
-                             get_deliveries, get_outcomes, get_peer_benchmarks,
-                             get_secondary, get_video_segments, latest_by_key)
+                             get_deliveries, get_deliveries_by_id, get_outcomes,
+                             get_peer_benchmarks, get_reference_evidence, get_secondary,
+                             get_video_segments, latest_by_key)
+from agent.rules import classify, extract_reference_delivery_ids
 
 PREFIX = {
     "case_scopes": "scope_", "delivery_report": "delivery_", "outcome_reports": "outcome-report_",
@@ -116,6 +120,129 @@ class RetrievalTest(unittest.TestCase):
             sc = results[3]
             keys = [(r["delivery_id"], r["metric"]) for r in sc.rows]
             self.assertEqual(len(keys), len(set(keys)), req.case_id)
+
+    def _check(self, req, results):
+        for res in results:
+            for sid in res.source_ids:
+                self.assertTrue(sid.startswith(PREFIX[res.table]), (req.case_id, res.table, sid))
+            for row in res.rows:
+                for col in ("reported_on", "delivery_date"):
+                    if col in row:
+                        self.assertLessEqual(row[col], req.as_of, (req.case_id, res.table))
+
+    def test_every_case_peer_and_reference_lookups(self):
+        """Sweep all 537 requests through get_peer_benchmarks and the
+        reference-delivery lookup. An ambiguous same-date restatement raises
+        in latest_by_key (with both rows in the message) and fails this test:
+        it is reported, never silenced."""
+        stats = Counter()
+        for req in self.ds.requests + self.ds.sample_requests:
+            try:
+                pb = get_peer_benchmarks(self.ds, req.campaign_id, req.as_of)
+                ref_ids = extract_reference_delivery_ids(req.question)
+                ref = get_reference_evidence(self.ds, ref_ids, req.as_of, req.case_id)
+            except ValueError as e:
+                self.fail(f"{req.case_id}: {e}")
+            self._check(req, pb.values())
+            self._check(req, ref.values())
+            stats["peer_deliveries"] += len(pb["deliveries"])
+            if ref_ids:
+                stats["with_reference"] += 1
+                self.assertEqual(ref["deliveries"].filtered_out["unknown_id"], 0, req.case_id)
+                self.assertEqual(ref["deliveries"].source_ids, ref_ids, req.case_id)
+                self.assertTrue(ref["outcomes"].rows, req.case_id)
+        self.assertEqual(stats["with_reference"], 57)
+        print(f"\n  peer+reference sweep: 537 requests, {stats['with_reference']} with a "
+              f"reference delivery, {stats['peer_deliveries']} peer delivery rows; no "
+              f"ambiguous restatements")
+
+class ReferenceDeliveryTest(unittest.TestCase):
+    """benchmark_validity questions name a reference extract by delivery ID."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ds = shared_dataset()
+
+    def test_named_ids_exist_and_count(self):
+        named = {r.case_id: extract_reference_delivery_ids(r.question) for r in self.ds.requests}
+        named = {c: ids for c, ids in named.items() if ids}
+        types = Counter(classify(self.ds.request(c).question).type for c in named)
+        print(f"\n  scored questions naming a delivery ID: {len(named)} {dict(types)}")
+        self.assertEqual(len(named), 57)
+        self.assertEqual(types, Counter(benchmark_validity=57))
+        self.assertTrue(all(len(ids) == 1 for ids in named.values()))
+        ids = sorted({i for v in named.values() for i in v})
+        found = self.ds.query("delivery_report", "SELECT delivery_id FROM delivery_report "
+                              f"WHERE delivery_id IN ({','.join('?' * len(ids))})", ids)
+        self.assertEqual(sorted(r["delivery_id"] for r in found), ids)
+        self.assertFalse(any(extract_reference_delivery_ids(r.question)
+                             for r in self.ds.sample_requests))
+
+    def test_reference_kinds(self):
+        kinds = Counter()
+        for r in self.ds.requests:
+            ids = extract_reference_delivery_ids(r.question)
+            if ids:
+                kinds[get_deliveries_by_id(self.ds, ids, r.as_of, r.case_id).rows[0]["reference_kind"]] += 1
+        self.assertEqual(kinds, Counter(client=40, peer=17))
+
+    def test_extract(self):
+        q = "Use delivery_1963 as the reference; compare delivery_12 and delivery_1963."
+        self.assertEqual(extract_reference_delivery_ids(q), ["delivery_1963", "delivery_12"])
+        self.assertEqual(extract_reference_delivery_ids("no ids, xdelivery_1"), [])
+
+    def _ref(self, case_id):
+        req = self.ds.request(case_id)
+        ids = extract_reference_delivery_ids(req.question)
+        return req, ids, get_reference_evidence(self.ds, ids, req.as_of, case_id)
+
+    def test_case_46_client_reference_in_ineligible_scope(self):
+        req, ids, ev = self._ref("case_46")
+        self.assertEqual(ids, ["delivery_1963"])
+        row = ev["deliveries"].rows[0]
+        self.assertEqual(row["reference_kind"], "client")
+        self.assertEqual((row["ad_id"], row["ad_source"], row["ad_campaign_id"]),
+                         ("ad_58", "campaign", req.campaign_id))
+        self.assertEqual(row["scope"]["scope_id"], "scope_1081")
+        self.assertEqual(row["scope"]["eligible"], 0)
+        self.assertEqual(ev["scopes"].source_ids, ["scope_1081"])
+        self.assertTrue(ev["outcomes"].rows)
+
+    def test_case_57_client_reference(self):
+        req, ids, ev = self._ref("case_57")
+        self.assertEqual(ids, ["delivery_1967"])
+        row = ev["deliveries"].rows[0]
+        self.assertEqual(row["reference_kind"], "client")
+        self.assertEqual((row["scope_id"], row["ad_id"]), ("scope_1084", "ad_28"))
+
+    def test_case_68_peer_reference_in_caseless_scope(self):
+        req, ids, ev = self._ref("case_68")
+        self.assertEqual(ids, ["delivery_1977"])
+        row = ev["deliveries"].rows[0]
+        self.assertEqual(row["reference_kind"], "peer")
+        self.assertEqual((row["scope_id"], row["ad_id"], row["ad_source"]),
+                         ("scope_1091", "ad_95", "peer"))
+        self.assertIsNone(row["scope"]["case_id"])
+        self.assertEqual(len(ev["outcomes"].rows), 2)
+
+    def test_cutoff_and_unknown_ids(self):
+        # delivery_1977 is dated 2026-09-16; a cutoff the day before drops it.
+        res = get_deliveries_by_id(self.ds, ["delivery_1977", "delivery_999999"], "2026-09-15")
+        self.assertEqual(res.rows, [])
+        self.assertEqual(res.filtered_out, {"after_as_of": 1, "unknown_id": 1})
+        self.assertEqual(get_deliveries_by_id(self.ds, [], "2026-12-31").rows, [])
+
+    def test_kind_rules(self):
+        from agent.retrieval import reference_kind
+        self.assertEqual(reference_kind({"ad_source": "peer", "scope": {"case_id": "case_1"}}, "case_1"), "peer")
+        self.assertEqual(reference_kind({"ad_source": "campaign", "scope": {"case_id": None}}, "case_1"), "archive")
+        self.assertEqual(reference_kind({"ad_source": "campaign", "scope": {"case_id": "case_2"}}, "case_1"), "other_case")
+
+
+class TraceTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.ds = shared_dataset()
 
     def test_trace_entry(self):
         req = self.ds.request("case_58")

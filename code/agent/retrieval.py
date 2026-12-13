@@ -85,7 +85,8 @@ def latest_by_key(rows: Iterable[Row], key: Callable[[Row], Any], as_of: str,
         if cur is None:
             best[k] = row
         elif row[date_col] == cur[date_col]:
-            raise ValueError(f"ambiguous restatement for {k} on {row[date_col]}")
+            raise ValueError(f"ambiguous restatement for {k} on {row[date_col]}: "
+                             f"{cur!r} vs {row!r}")
         elif row[date_col] > cur[date_col]:
             superseded.append(cur)
             best[k] = row
@@ -268,6 +269,63 @@ def get_peer_benchmarks(ds: Dataset, campaign_id: str, as_of: str) -> dict[str, 
         "scopes": scopes,
         "outcomes": get_outcomes(ds, deliveries.source_ids, as_of),
         "secondary": get_secondary(ds, deliveries.source_ids, as_of),
+    }
+
+
+# ------------------------------------------------------ reference deliveries
+def reference_kind(row: Row, case_id: str | None) -> str:
+    """How a delivery relates to a case: 'peer' (peer ad), 'archive' (campaign
+    ad in a scope with no case), 'client' (a scope of this case, eligible or
+    not) or 'other_case'. In the scored set the 57 named references are 40
+    client (all in ineligible scopes) and 17 peer."""
+    if row.get("ad_source") == "peer":
+        return "peer"
+    scope_case = (row.get("scope") or {}).get("case_id")
+    if scope_case is None:
+        return "archive"
+    return "client" if scope_case == case_id else "other_case"
+
+
+def get_deliveries_by_id(ds: Dataset, delivery_ids: Sequence[str], as_of: str,
+                         case_id: str | None = None) -> Result:
+    """Deliveries named directly (e.g. a benchmark question's reference
+    extract), dated on or before ``as_of``, whatever scope they sit in.
+
+    Each row gains ``ad_source``, ``ad_campaign_id``, ``scope`` (the full
+    case_scopes row, including scopes with no case_id) and, with ``case_id``,
+    ``reference_kind``. IDs absent from delivery_report count as ``unknown_id``.
+    """
+    wanted = _unique(delivery_ids)
+    raw = _select_in(ds, "delivery_report", "delivery_report", "delivery_id", wanted,
+                     "delivery_id")
+    ads = {a["ad_id"]: a for a in get_ads(ds, [r["ad_id"] for r in raw]).rows}
+    scopes = {s["scope_id"]: s for s in get_scopes(ds, [r["scope_id"] for r in raw]).rows}
+    rows, after = [], 0
+    for r in raw:
+        if r["delivery_date"] > as_of:
+            after += 1
+            continue
+        ad = ads.get(r["ad_id"], {})
+        r = {**r, "ad_source": ad.get("ad_source"), "ad_campaign_id": ad.get("campaign_id"),
+             "scope": scopes.get(r["scope_id"])}
+        if case_id is not None:
+            r["reference_kind"] = reference_kind(r, case_id)
+        rows.append(r)
+    return Result("delivery_report", rows, [r["delivery_id"] for r in rows],
+                  {"after_as_of": after, "unknown_id": len(wanted) - len(raw)})
+
+
+def get_reference_evidence(ds: Dataset, delivery_ids: Sequence[str], as_of: str,
+                           case_id: str | None = None) -> dict[str, Result]:
+    """Named reference deliveries plus their scopes, outcomes and secondary
+    rows, all as_of-filtered (same restatement rule as every other table)."""
+    deliveries = get_deliveries_by_id(ds, delivery_ids, as_of, case_id)
+    ids = deliveries.source_ids
+    return {
+        "deliveries": deliveries,
+        "scopes": get_scopes(ds, [r["scope_id"] for r in deliveries.rows]),
+        "outcomes": get_outcomes(ds, ids, as_of),
+        "secondary": get_secondary(ds, ids, as_of),
     }
 
 
